@@ -123,7 +123,7 @@ impl SuricataManager {
     fn spawn_child(&self) -> Result<Child, Error> {
         let config = self.config.load();
         let sc = &config.suricata;
-        let iface = &config.ebpf.ingress_ifname;
+        let iface = &sc.mirror_interface;
 
         log!(SuricataLog::Spawning(
             sc.binary_path.clone(),

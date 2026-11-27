@@ -35,6 +35,9 @@ traceable! {
         #[error("Failed to configure AF_XDP")]
         AfXdpSetFailed => tracing::Level::ERROR,
 
+        #[error("Failed to start the Suricata frame mirror")]
+        MirrorStartFailed => tracing::Level::ERROR,
+
         #[error("Failed to read the RX queue count of {ifname}")]
         QueueCountUnavailable { ifname: String } => tracing::Level::ERROR,
 

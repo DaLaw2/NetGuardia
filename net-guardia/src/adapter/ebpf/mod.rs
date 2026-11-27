@@ -1,5 +1,6 @@
 pub mod access_control;
 pub mod drop_monitor;
+pub mod frame_mirror;
 pub mod geo_block;
 pub mod protocol_filter;
 pub mod rate_limit;

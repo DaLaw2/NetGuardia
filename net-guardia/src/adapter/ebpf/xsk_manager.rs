@@ -22,6 +22,7 @@ use xsk_rs::config::{BindFlags, FrameSize, Interface, LibxdpFlags, QueueSize, So
 use xsk_rs::{CompQueue, FillQueue, FrameDesc, RxQueue, Socket, TxQueue, Umem};
 
 use crate::adapter::ebpf::drop_monitor::DropMonitor;
+use crate::adapter::ebpf::frame_mirror::FrameMirror;
 use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::common::utils::packet_parser::parse_packet_at;
@@ -115,6 +116,8 @@ impl XskManager {
         }
 
         let network = self.app_config.load().ebpf.clone();
+        let (mirror, mirror_shutdown) = FrameMirror::start(self.app_config.clone())?;
+        shutdowns.push(mirror_shutdown);
         let ingress_queues = rx_queue_count(&network.ingress_ifname)?;
         let egress_queues = rx_queue_count(&network.egress_ifname)?;
 
@@ -123,7 +126,7 @@ impl XskManager {
         let egress_tx: Vec<_> = (0..egress_queues).map(|_| bounded(network.channel_size)).collect();
 
         for queue_id in 0..ingress_queues {
-            let pair = XskPair::new(
+            let mut pair = XskPair::new(
                 network.clone(),
                 queue_id,
                 &network.ingress_ifname,
@@ -132,6 +135,7 @@ impl XskManager {
                 dns_filter.clone(),
                 drop_monitor.clone(),
             )?;
+            pair.mirror = Some(mirror.clone());
             self.register(&self.ingress_xsk_map, queue_id, &pair)?;
             let forward_to = egress_tx[(queue_id % egress_queues) as usize].0.clone();
             shutdowns.push(pair.run(forward_to, ingress_tx[queue_id as usize].1.clone())?);
@@ -139,7 +143,7 @@ impl XskManager {
         }
 
         for queue_id in 0..egress_queues {
-            let pair = XskPair::new(
+            let mut pair = XskPair::new(
                 network.clone(),
                 queue_id,
                 &network.egress_ifname,
@@ -148,6 +152,7 @@ impl XskManager {
                 None,
                 drop_monitor.clone(),
             )?;
+            pair.mirror = Some(mirror.clone());
             self.register(&self.egress_xsk_map, queue_id, &pair)?;
             let forward_to = ingress_tx[(queue_id % ingress_queues) as usize].0.clone();
             shutdowns.push(pair.run(forward_to, egress_tx[queue_id as usize].1.clone())?);
@@ -195,6 +200,7 @@ pub struct XskPair {
     sink: Option<Arc<dyn PacketSink>>,
     dns_filter: Option<Arc<dyn DnsQueryFilter>>,
     drop_monitor: Option<Arc<DropMonitor>>,
+    mirror: Option<Arc<FrameMirror>>,
     packet_buffer_size: usize,
     buffer_pool_capacity: usize,
     completion_batch_size: usize,
@@ -280,6 +286,7 @@ impl XskPair {
             sink,
             dns_filter,
             drop_monitor,
+            mirror: None,
             packet_buffer_size: config.packet_buffer_size,
             buffer_pool_capacity: config.buffer_pool_capacity,
             completion_batch_size: config.xsk_completion_batch_size,
@@ -410,6 +417,9 @@ impl XskPair {
                     && let Some((packet_info, _)) = parse_packet_at(raw, timestamp_us)
                 {
                     sink.process_packet(packet_info, is_ingress);
+                }
+                if let Some(ref mirror) = self.mirror {
+                    mirror.mirror(raw);
                 }
                 let mut buf = buffer_pool.get();
                 buf.extend_from_slice(raw);
