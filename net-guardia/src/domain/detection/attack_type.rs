@@ -119,21 +119,89 @@ fn translate_correlation(label: &str) -> CanonicalAttackType {
     }
 }
 
+/// Suricata's eve.json `alert.category` carries the classtype *description* from
+/// `classification.config`, not the short name; descriptions are mapped to the short
+/// name first so both forms translate the same way.
+const SURICATA_CLASSTYPE_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("not suspicious traffic", "not-suspicious"),
+    ("unknown traffic", "unknown"),
+    ("potentially bad traffic", "bad-unknown"),
+    ("attempted information leak", "attempted-recon"),
+    ("information leak", "successful-recon-limited"),
+    ("large scale information leak", "successful-recon-largescale"),
+    ("attempted denial of service", "attempted-dos"),
+    ("denial of service", "successful-dos"),
+    ("attempted user privilege gain", "attempted-user"),
+    ("unsuccessful user privilege gain", "unsuccessful-user"),
+    ("successful user privilege gain", "successful-user"),
+    ("attempted administrator privilege gain", "attempted-admin"),
+    ("successful administrator privilege gain", "successful-admin"),
+    ("decode of an rpc query", "rpc-portmap-decode"),
+    ("executable code was detected", "shellcode-detect"),
+    ("a suspicious string was detected", "string-detect"),
+    ("a suspicious filename was detected", "suspicious-filename-detect"),
+    (
+        "an attempted login using a suspicious username was detected",
+        "suspicious-login",
+    ),
+    ("a system call was detected", "system-call-detect"),
+    ("a tcp connection was detected", "tcp-connection"),
+    ("a network trojan was detected", "trojan-activity"),
+    ("a client was using an unusual port", "unusual-client-port-connection"),
+    ("detection of a network scan", "network-scan"),
+    ("detection of a denial of service attack", "denial-of-service"),
+    ("detection of a non-standard protocol or event", "non-standard-protocol"),
+    ("generic protocol command decode", "protocol-command-decode"),
+    (
+        "access to a potentially vulnerable web application",
+        "web-application-activity",
+    ),
+    ("web application attack", "web-application-attack"),
+    ("misc activity", "misc-activity"),
+    ("misc attack", "misc-attack"),
+    ("generic icmp event", "icmp-event"),
+    ("inappropriate content was detected", "inappropriate-content"),
+    ("potential corporate privacy violation", "policy-violation"),
+    (
+        "attempt to login by a default username and password",
+        "default-login-attempt",
+    ),
+    ("targeted malicious activity was detected", "targeted-activity"),
+    ("exploit kit activity detected", "exploit-kit"),
+    ("device retrieving external ip address detected", "external-ip-check"),
+    ("domain observed used for c2 detected", "domain-c2"),
+    ("possibly unwanted program detected", "pup-activity"),
+    ("successful credential theft detected", "credential-theft"),
+    ("possible social engineering attempted", "social-engineering"),
+    ("crypto currency mining activity detected", "coin-mining"),
+    ("malware command and control activity detected", "command-and-control"),
+];
+
+fn suricata_classtype(label: &str) -> &str {
+    SURICATA_CLASSTYPE_DESCRIPTIONS
+        .iter()
+        .find(|(description, _)| *description == label)
+        .map_or(label, |(_, classtype)| classtype)
+}
+
 fn translate_suricata(label: &str) -> CanonicalAttackType {
-    match label {
+    match suricata_classtype(label) {
         "network-scan" => CanonicalAttackType::PortScan,
-        "attempted-recon" | "misc-activity" => CanonicalAttackType::Reconnaissance,
+        "attempted-recon" | "successful-recon-limited" | "successful-recon-largescale" => {
+            CanonicalAttackType::Reconnaissance
+        }
         "attempted-admin" | "successful-admin" | "attempted-user" | "successful-user" | "shellcode-detect"
-        | "attempted-exploit" => CanonicalAttackType::Exploit,
-        "web-application-attack" => CanonicalAttackType::Exploit,
-        "web-application-activity" => CanonicalAttackType::Exploit,
+        | "attempted-exploit" | "exploit-kit" | "targeted-activity" => CanonicalAttackType::Exploit,
+        "web-application-attack" | "web-application-activity" => CanonicalAttackType::Exploit,
         "sql-injection" => CanonicalAttackType::SqlInjection,
         "xss" | "cross-site-scripting" => CanonicalAttackType::Xss,
         "attempted-dos" | "successful-dos" | "denial-of-service" => CanonicalAttackType::DosDdos,
-        "trojan-activity" | "malware-cnc" | "command-and-control" => CanonicalAttackType::C2Beacon,
-        "suspicious-login" | "unsuccessful-user" | "brute-force" => CanonicalAttackType::BruteForce,
-        "coin-mining" | "policy-violation" => CanonicalAttackType::Cryptomining,
-        "dns-tunnel" | "protocol-command-decode" => CanonicalAttackType::DnsTunnel,
+        "trojan-activity" | "malware-cnc" | "command-and-control" | "domain-c2" => CanonicalAttackType::C2Beacon,
+        "suspicious-login" | "unsuccessful-user" | "default-login-attempt" | "brute-force" => {
+            CanonicalAttackType::BruteForce
+        }
+        "coin-mining" => CanonicalAttackType::Cryptomining,
+        "dns-tunnel" => CanonicalAttackType::DnsTunnel,
         _ => CanonicalAttackType::Unknown,
     }
 }
@@ -225,6 +293,49 @@ mod tests {
                 expected,
                 "Suricata classtype {raw:?} must translate to {expected:?}",
             );
+        }
+    }
+
+    #[test]
+    fn suricata_eve_category_descriptions_translate_like_classtypes() {
+        let cases = [
+            ("A Network Trojan was detected", CanonicalAttackType::C2Beacon),
+            ("Attempted Administrator Privilege Gain", CanonicalAttackType::Exploit),
+            ("Web Application Attack", CanonicalAttackType::Exploit),
+            ("Detection of a Network Scan", CanonicalAttackType::PortScan),
+            ("Attempted Information Leak", CanonicalAttackType::Reconnaissance),
+            ("Attempted Denial of Service", CanonicalAttackType::DosDdos),
+            (
+                "Crypto Currency Mining Activity Detected",
+                CanonicalAttackType::Cryptomining,
+            ),
+            (
+                "Malware Command and Control Activity Detected",
+                CanonicalAttackType::C2Beacon,
+            ),
+            (
+                "An attempted login using a suspicious username was detected",
+                CanonicalAttackType::BruteForce,
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(
+                translate(DetectionSource::Suricata, raw),
+                expected,
+                "Suricata category {raw:?} must translate to {expected:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn suricata_informational_categories_are_not_attacks() {
+        for raw in [
+            "Misc activity",
+            "Potential Corporate Privacy Violation",
+            "Generic Protocol Command Decode",
+            "Not Suspicious Traffic",
+        ] {
+            assert_eq!(translate(DetectionSource::Suricata, raw), CanonicalAttackType::Unknown);
         }
     }
 

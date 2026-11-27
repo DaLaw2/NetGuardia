@@ -39,6 +39,22 @@ struct DedupEntry {
     fusion_window: Duration,
 }
 
+impl DedupEntry {
+    fn has_source(&self, source: DetectionSource) -> bool {
+        self.sources.iter().any(|s| s.source == source)
+    }
+
+    /// A source that has not contributed yet may join within its own fusion window, so a slow
+    /// source (e.g. Suricata) is not dropped just because a fast one (ML) opened the entry.
+    fn fusion_window_for(&self, source: DetectionSource, source_window: Duration) -> Duration {
+        if self.has_source(source) {
+            self.fusion_window
+        } else {
+            self.fusion_window.max(source_window)
+        }
+    }
+}
+
 pub struct DetectionOrchestrator {
     rx: mpsc::Receiver<DetectionEvent>,
     threat_tx: broadcast::Sender<ThreatDetectedEvent>,
@@ -117,10 +133,12 @@ impl DetectionOrchestrator {
         if let Some(entry) = self.dedup.get_mut(&key) {
             let since_first = now.saturating_duration_since(entry.first_emitted_at);
 
+            let source_window = Duration::from_secs(self.fusion_windows.for_source(event.source));
+
             if since_first >= self.dedup_window {
                 self.dedup.pop(&key);
-            } else if since_first < entry.fusion_window {
-                let is_new_source = !entry.sources.iter().any(|s| s.source == event.source);
+            } else if since_first < entry.fusion_window_for(event.source, source_window) {
+                let is_new_source = !entry.has_source(event.source);
                 if is_new_source {
                     entry.sources.push(SourceSample {
                         source: event.source,
@@ -467,6 +485,48 @@ mod tests {
             anomaly_score: 0.2,
             c2_score: 0.9,
         }
+    }
+
+    fn entry_opened_by(source: DetectionSource, fusion_window: Duration) -> DedupEntry {
+        let now = Instant::now();
+        DedupEntry {
+            sources: vec![sample(source, 0.9, "c2")],
+            first_emitted_at: now,
+            emitted_at: now,
+            fusion_window,
+        }
+    }
+
+    #[test]
+    fn late_new_source_uses_its_own_fusion_window() {
+        let windows = FusionWindowLengths::default();
+        let ml_window = Duration::from_secs(windows.for_source(DetectionSource::ML));
+        let suricata_window = Duration::from_secs(windows.for_source(DetectionSource::Suricata));
+        let entry = entry_opened_by(DetectionSource::ML, ml_window);
+
+        assert_eq!(
+            entry.fusion_window_for(DetectionSource::Suricata, suricata_window),
+            suricata_window
+        );
+    }
+
+    #[test]
+    fn repeat_source_keeps_the_entry_fusion_window() {
+        let windows = FusionWindowLengths::default();
+        let ml_window = Duration::from_secs(windows.for_source(DetectionSource::ML));
+        let entry = entry_opened_by(DetectionSource::ML, ml_window);
+
+        assert_eq!(entry.fusion_window_for(DetectionSource::ML, ml_window), ml_window);
+    }
+
+    #[test]
+    fn fast_new_source_does_not_shrink_a_slow_entry_window() {
+        let windows = FusionWindowLengths::default();
+        let ml_window = Duration::from_secs(windows.for_source(DetectionSource::ML));
+        let suricata_window = Duration::from_secs(windows.for_source(DetectionSource::Suricata));
+        let entry = entry_opened_by(DetectionSource::Suricata, suricata_window);
+
+        assert_eq!(entry.fusion_window_for(DetectionSource::ML, ml_window), suricata_window);
     }
 
     #[test]

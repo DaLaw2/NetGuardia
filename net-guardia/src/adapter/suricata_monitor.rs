@@ -247,7 +247,7 @@ mod tests {
                         "signature_id": 42,
                         "signature": "test alert",
                         "severity": 1,
-                        "category": "trojan-activity"
+                        "category": "A Network Trojan was detected"
                     }
                 }"#,
             )
@@ -258,6 +258,7 @@ mod tests {
         assert_eq!(event.source_ip, "192.0.2.10");
         assert_eq!(event.dest_ip, "198.51.100.20");
         assert_eq!(event.protocol, IANA_PROTO_TCP);
+        assert_eq!(event.attack_type, "c2_beacon");
     }
 
     #[test]
