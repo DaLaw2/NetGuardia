@@ -526,10 +526,7 @@ pub fn looks_like_onnx(first_chunk: &[u8]) -> bool {
         return false;
     }
     let mostly_ascii = prefix.iter().filter(|&&b| b.is_ascii_graphic() || b == b' ').count() >= prefix.len() - 1;
-    if mostly_ascii {
-        return false;
-    }
-    true
+    !mostly_ascii
 }
 
 pub fn looks_like_zip(first_chunk: &[u8]) -> bool {

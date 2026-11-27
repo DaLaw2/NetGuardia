@@ -49,21 +49,24 @@ jobs:
         run: npm ci
         working-directory: net-guardia-frontend
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # Versions are pinned in rust-toolchain.toml and {ingress,egress}-ebpf/rust-toolchain.toml.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
-          components: clippy
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - name: Install Rust nightly toolchain (for eBPF)
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-11-25
           components: rust-src
 
       # Ensure stable is the default so cargo check/test/clippy use stable.
       # Nightly is only needed for the eBPF subprocess (which uses
       # rust-toolchain.toml in ingress-ebpf/egress-ebpf).
-      - name: Set stable as default toolchain
-        run: rustup default stable
+      - name: Set the pinned stable as default toolchain
+        run: rustup default 1.100.0
 
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -75,7 +78,7 @@ jobs:
 
       - name: Install bpf-linker
         run: |
-          cargo binstall bpf-linker --no-confirm --force
+          cargo binstall bpf-linker@0.13.0 --no-confirm --force
           ls -la "$HOME/.cargo/bin/bpf-linker"
         timeout-minutes: 45
 
