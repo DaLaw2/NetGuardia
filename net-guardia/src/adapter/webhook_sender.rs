@@ -6,10 +6,10 @@ use reqwest::Client;
 use tokio::net::lookup_host;
 use url::Url;
 
-use crate::common::error::Error;
-use crate::common::utils::ip_address::is_private_ip;
+use crate::domain::data_plane::ip_classify::is_private_ip;
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
+use crate::interface::error::Error;
 use crate::interface::response::webhook_sender::WebhookSender;
 
 const DEFAULT_WEBHOOK_HTTPS_PORT: u16 = 443;

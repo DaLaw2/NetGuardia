@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use chrono::Local;
 
-use crate::common::error::Error;
 use crate::common::error::io::IOError;
+use crate::interface::error::Error;
 use crate::interface::reporting::html_report_writer::HtmlReportWriter;
 
 const REPORT_CREATE_ATTEMPTS: u32 = 100;

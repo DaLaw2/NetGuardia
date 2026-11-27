@@ -7,11 +7,11 @@ use macros::log;
 use serde::{Deserialize, Serialize};
 
 use crate::adapter::http::helpers::{bad_request, conflict, internal_error};
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::common::utils::security::constant_time_eq;
 use crate::core::common::setup_service::{CompleteSetupInput, SetupService, is_valid_interface_name};
-use crate::infrastructure::http_runtime::SetupCompleteFlag;
+use crate::interface::error::Error;
+use crate::interface::system::http_runtime::SetupCompleteFlag;
 
 pub const SETUP_TOKEN_HEADER: &str = "X-Setup-Token";
 

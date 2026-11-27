@@ -4,13 +4,13 @@ use rusqlite::params;
 use rusqlite::types::Type;
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::domain::data_plane::acl_rule::AclRuleView;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::list_type::ListType;
 use crate::interface::data_plane::acl::AclRepo;
+use crate::interface::error::Error;
 
 impl Database {
     pub async fn insert_acl_rule(

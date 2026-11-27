@@ -7,8 +7,8 @@ use maxminddb::{MaxMindDbError, Reader, geoip2};
 use moka::sync::Cache;
 use tokio::task;
 
-use crate::common::utils::ip_address;
 use crate::domain::data_plane::geolocation::GeoLocation;
+use crate::domain::data_plane::ip_classify;
 use crate::interface::detection::geo_lookup::GeoLookup;
 
 pub struct GeoIpService {
@@ -57,7 +57,7 @@ impl GeoIpService {
 #[async_trait]
 impl GeoLookup for GeoIpService {
     async fn lookup(&self, ip: IpAddr) -> Option<GeoLocation> {
-        if ip_address::is_private_ip(&ip) {
+        if ip_classify::is_private_ip(&ip) {
             return Some(GeoLocation {
                 country: Some("Local IP".into()),
                 country_code: Some("Local".into()),

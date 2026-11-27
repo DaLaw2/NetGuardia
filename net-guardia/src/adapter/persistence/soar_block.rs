@@ -1,8 +1,8 @@
 use rusqlite::{Error as RusqliteError, params};
 
 use super::Database;
-use crate::common::error::Error;
 use crate::domain::data_plane::ip_version::IpVersion;
+use crate::interface::error::Error;
 use crate::interface::response::playbook_data::{ActiveBlockView, PendingUnblock};
 
 fn active_block_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActiveBlockView> {

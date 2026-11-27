@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use crate::common::error::Error;
 use crate::domain::common::config::AppConfig;
+use crate::interface::error::Error;
 use crate::interface::system::config_repo::ConfigRepo;
 
 pub async fn load_app_config(repo: &dyn ConfigRepo) -> Result<AppConfig, Error> {
@@ -11,7 +11,7 @@ pub async fn load_app_config(repo: &dyn ConfigRepo) -> Result<AppConfig, Error> 
             values.insert(key.to_string(), value);
         }
     }
-    AppConfig::from_config_values(&values)
+    Ok(AppConfig::from_config_values(&values)?)
 }
 
 pub async fn seed_config_defaults(repo: &dyn ConfigRepo) -> Result<(), Error> {

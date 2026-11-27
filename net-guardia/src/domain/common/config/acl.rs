@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "misc")]
@@ -13,7 +13,7 @@ pub struct AclConfig {
 }
 
 impl AclConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.geoip_cache_capacity > 0, "acl.geoip_cache_capacity")
     }
 }

@@ -105,8 +105,8 @@ mod tests {
     use tokio::sync::Mutex;
 
     use super::*;
-    use crate::common::error::Error;
     use crate::domain::common::audit::AuditLogEntry;
+    use crate::interface::error::Error;
 
     #[derive(Default)]
     struct RecordingRepo {

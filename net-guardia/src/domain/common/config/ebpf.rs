@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings]
@@ -47,7 +47,7 @@ pub struct EbpfConfig {
 }
 
 impl EbpfConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.refresh_interval > 0, "ebpf.refresh_interval")?;
         require_config_field(self.refresh_interval <= 3600, "ebpf.refresh_interval")?;
         require_config_field(self.channel_size > 0, "ebpf.channel_size")?;

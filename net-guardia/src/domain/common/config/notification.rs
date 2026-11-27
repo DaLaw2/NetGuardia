@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "telegram")]
@@ -39,13 +39,13 @@ pub struct NotificationConfig {
 }
 
 impl NotificationConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         self.smtp.validate()
     }
 }
 
 impl SmtpConfig {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.port > 0, "notification.smtp.port")
     }
 }

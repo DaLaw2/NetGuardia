@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[derive(Debug, Clone)]
@@ -30,7 +30,7 @@ pub struct CorrelationConfig {
 }
 
 impl CorrelationConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.max_tracked_entries > 0, "correlation.max_tracked_entries")?;
         self.scan.validate("correlation.scan")?;
         self.lateral.validate("correlation.lateral")?;
@@ -39,7 +39,7 @@ impl CorrelationConfig {
 }
 
 impl CorrelationDetectorParams {
-    fn validate(&self, prefix: &str) -> Result<(), Error> {
+    fn validate(&self, prefix: &str) -> Result<(), SystemError> {
         require_config_field(self.window_secs > 0, &format!("{prefix}.window_secs"))?;
         require_config_field(self.threshold > 0, &format!("{prefix}.threshold"))
     }

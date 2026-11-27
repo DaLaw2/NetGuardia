@@ -10,9 +10,9 @@ use macros::log;
 use sha2::Sha256;
 
 use crate::adapter::persistence::Database;
-use crate::common::error::Error;
 use crate::common::error::crypto::CryptoError;
 use crate::common::log::crypto::CryptoLog;
+use crate::interface::error::Error;
 use crate::interface::system::config_repo::ConfigRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 

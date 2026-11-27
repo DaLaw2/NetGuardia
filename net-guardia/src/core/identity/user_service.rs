@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::domain::identity::auth::{DEFAULT_ADMIN_USERNAME, GROUP_ADMIN, ROLE_ADMIN, ROLE_VIEWER};
 use crate::domain::identity::error::UserError;
 use crate::domain::identity::validation::validate_password;
+use crate::interface::error::Error;
 use crate::interface::identity::auth_repo::{UserGroupRepo, UserRepo};
 use crate::interface::identity::password_hasher::PasswordHasher;
 

@@ -10,7 +10,7 @@ use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
 use actix_web::http::header;
 use actix_web::{Error as ActixError, HttpResponse, web};
 
-use crate::infrastructure::http_runtime::ForceHttpsFlag;
+use crate::interface::system::http_runtime::ForceHttpsFlag;
 
 fn is_safe_redirect_host(host: &str) -> bool {
     let Some(hostname) = redirect_hostname(host) else {

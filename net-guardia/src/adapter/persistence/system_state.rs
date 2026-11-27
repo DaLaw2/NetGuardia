@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use rusqlite::{Error as RusqliteError, params};
 
 use super::Database;
-use crate::common::error::Error;
+use crate::interface::error::Error;
 use crate::interface::system::system_state::SystemStateRepo;
 
 impl Database {

@@ -2,13 +2,14 @@ use async_trait::async_trait;
 use rusqlite::{Transaction, params};
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::domain::data_plane::ip_version::IpVersion;
+use crate::domain::response::condition::CreateConditionInput;
 use crate::domain::response::defaults::{DEFAULT_PLAYBOOKS, DefaultPlaybook};
+use crate::interface::error::Error;
 use crate::interface::response::playbook_data::{
-    ActionInput, ActionView, ActiveBlockView, ConditionView, CreateConditionInput, CreatePlaybookInput, ExecutionView,
-    PendingUnblock, PlaybookView, UpdatePlaybookInput,
+    ActionInput, ActionView, ActiveBlockView, ConditionView, CreatePlaybookInput, ExecutionView, PendingUnblock,
+    PlaybookView, UpdatePlaybookInput,
 };
 use crate::interface::response::soar::{PlaybookRepo, SoarBlockRepo};
 

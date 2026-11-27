@@ -1,4 +1,4 @@
-use crate::common::error::Error;
+use crate::interface::error::Error;
 
 pub trait RateLimitPort: Send + Sync {
     fn get_packet_rate(&self) -> Result<u64, Error>;

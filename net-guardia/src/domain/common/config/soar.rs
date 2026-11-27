@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "soar")]
@@ -47,7 +47,7 @@ pub struct SoarConfig {
 }
 
 impl SoarConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.handle_concurrency > 0, "soar.handle_concurrency")?;
         require_config_field(
             self.rate_limit_cmd_channel_capacity > 0,

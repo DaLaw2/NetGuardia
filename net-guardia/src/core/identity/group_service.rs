@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::core::identity::user_service::parse_permissions;
 use crate::domain::identity::auth::{GROUP_ADMIN, GROUP_VIEWER};
 use crate::domain::identity::error::GroupError;
 use crate::domain::identity::user::{GroupMemberView, UserGroupView};
+use crate::interface::error::Error;
 use crate::interface::identity::auth_repo::UserGroupRepo;
 
 #[derive(Serialize)]

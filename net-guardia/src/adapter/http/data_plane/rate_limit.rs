@@ -1,10 +1,10 @@
 use actix_web::{HttpResponse, Responder, Scope, web};
 
 use crate::adapter::http::helpers::{bad_request, internal_error, ok_json_or_error};
-use crate::common::error::Error;
 use crate::core::data_plane::rate_limit_service::RateLimitService;
 use crate::domain::common::system::rate_limit_settings::RateLimitSettings;
 use crate::domain::data_plane::error::EbpfError;
+use crate::interface::error::Error;
 
 pub fn initialize() -> Scope {
     web::scope("/rate-limit")

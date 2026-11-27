@@ -1,10 +1,10 @@
 use std::str::FromStr;
 
 use crate::domain::common::event::DetectionSource;
+use crate::domain::response::condition::CreateConditionInput;
 use crate::domain::response::condition::{ConditionType, is_valid_ip_pattern, is_valid_operator};
 use crate::domain::response::error::SoarError;
 use crate::domain::response::playbook::ActionType;
-use crate::interface::response::playbook_data::CreateConditionInput;
 
 const RATE_LIMIT_FACTOR_MIN: f64 = 0.01;
 const RATE_LIMIT_FACTOR_MAX: f64 = 1.0;

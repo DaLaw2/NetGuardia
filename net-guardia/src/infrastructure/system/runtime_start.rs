@@ -14,7 +14,6 @@ use tokio::time::interval;
 use crate::adapter::model_change_source::NotifyModelChangeSource;
 use crate::adapter::model_loading::config_loader::FsModelConfigLoader;
 use crate::adapter::suricata_monitor::SuricataMonitor;
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::common::log::reporting::ReportingLog;
 use crate::common::log::system::SystemLog;
@@ -32,15 +31,16 @@ use crate::domain::detection::log::MLLog;
 use crate::domain::detection::model_files::{MODELS_DIR, STAGING_SUBDIR};
 use crate::domain::response::log::SoarLog;
 use crate::infrastructure::audit_logger::AuditLogger;
-use crate::infrastructure::http_runtime::{ForceHttpsFlag, ReadyFlag, SetupCompleteFlag};
 use crate::infrastructure::http_server::{self, HttpServerParams};
 use crate::infrastructure::staging_cleanup;
 use crate::infrastructure::startup::{self, SystemRuntime};
 use crate::infrastructure::system::{ShutdownHandle, ShutdownMode, System};
+use crate::interface::error::Error;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 use crate::interface::reporting::stats::StatsRepo;
 use crate::interface::system::audit::AuditRepo;
 use crate::interface::system::health_query::HealthQuery;
+use crate::interface::system::http_runtime::{ForceHttpsFlag, ReadyFlag, SetupCompleteFlag};
 
 pub async fn start_data_plane(system: &mut System) -> Result<(), Error> {
     let runtime = system.runtime_mut()?;

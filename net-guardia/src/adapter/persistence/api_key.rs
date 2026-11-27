@@ -2,10 +2,10 @@ use async_trait::async_trait;
 use rusqlite::{Error as RusqliteError, params};
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::domain::identity::auth::{Claims, PermissionLevel};
 use crate::domain::identity::user::ApiKeyView;
+use crate::interface::error::Error;
 use crate::interface::identity::api_key::ApiKeyRepo;
 
 impl Database {

@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "health")]
@@ -29,7 +29,7 @@ pub struct HealthConfig {
 }
 
 impl HealthConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.monitoring_interval_secs > 0, "health.monitoring_interval_secs")?;
         require_config_field(self.broadcast_channel_capacity > 0, "health.broadcast_channel_capacity")?;
         require_config_field(

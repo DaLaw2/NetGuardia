@@ -9,7 +9,6 @@ use macros::log;
 use net_guardia_abi::define::pipeline::*;
 
 use crate::adapter::ebpf::EbpfServices;
-use crate::common::error::Error;
 use crate::common::log::system::SystemLog;
 use crate::core::data_plane::dns_filter::DnsFilter;
 use crate::domain::common::config::AppConfig;
@@ -19,6 +18,7 @@ use crate::domain::data_plane::log::EbpfLog;
 use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime};
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
+use crate::interface::error::Error;
 
 struct EbpfBuild {
     ingress: Ebpf,

@@ -9,11 +9,11 @@ use macros::log;
 use reqwest::Client;
 use tokio::time::sleep;
 
-use crate::common::error::Error;
 use crate::common::error::notification::NotificationError;
 use crate::common::log::notification::NotificationLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::notification::AlertPayload;
+use crate::interface::error::Error;
 use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory};
 use crate::interface::system::config_repo::ConfigRepo;
 use crate::interface::system::secret_store::SecretStorePort;

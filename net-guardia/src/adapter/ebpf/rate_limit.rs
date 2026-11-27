@@ -6,9 +6,9 @@ use net_guardia_abi::define::setting::{
 };
 use parking_lot::Mutex;
 
-use crate::common::error::Error;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
+use crate::interface::error::Error;
 
 pub struct RateLimitConfig {
     config_map: Mutex<Option<Array<MapData, u64>>>,

@@ -1,6 +1,5 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
@@ -30,7 +29,7 @@ pub struct ObservabilityConfig {
 }
 
 impl ObservabilityConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.log_buffer_capacity > 0, "observability.log_buffer_capacity")?;
         require_config_field(
             self.log_buffer_max_message_bytes > 0,

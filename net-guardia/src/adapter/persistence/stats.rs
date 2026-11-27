@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use rusqlite::params;
 
 use super::Database;
-use crate::common::error::Error;
 use crate::domain::common::config::constants::FUSION_AUDIT_ACTION;
 use crate::domain::report::data::{ThreatBreakdownEntry, TopIpEntry};
+use crate::interface::error::Error;
 use crate::interface::reporting::stats::StatsRepo;
 
 impl Database {

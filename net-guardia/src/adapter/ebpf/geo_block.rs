@@ -11,12 +11,12 @@ use maxminddb::Reader;
 use parking_lot::RwLock;
 use serde::Deserialize;
 
-use crate::common::error::Error;
 use crate::common::error::io::IOError;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
+use crate::interface::error::Error;
 
 struct GeoIndex {
     v4: StdHashMap<String, Vec<(u32, u32)>>,

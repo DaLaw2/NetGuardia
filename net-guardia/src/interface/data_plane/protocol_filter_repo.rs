@@ -3,8 +3,8 @@ use std::net::{IpAddr, SocketAddr};
 use async_trait::async_trait;
 use net_guardia_abi::model::http_method::HttpMethod;
 
-use crate::common::error::Error;
 use crate::domain::data_plane::protocol_filter::{ProtocolFilterSnapshot, SshIpList};
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait ProtocolFilterRepo: Send + Sync {

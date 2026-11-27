@@ -1,4 +1,4 @@
-use crate::common::error::Error;
+use crate::interface::error::Error;
 
 #[async_trait::async_trait]
 pub trait SecretStorePort: Send + Sync {

@@ -10,11 +10,11 @@ use crate::common::error::codec::CodecError;
 use crate::common::log::audit::AuditLog;
 use crate::core::inference::engine::Engine;
 use crate::core::inference::model_adapter::ModelSourceState;
+use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_watcher::{ModelReloadOutcome, reload_model_from_disk};
 use crate::core::inference::runner::Inference;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::constants::{AUDIT_ACTOR_SECURITY_ADMIN_PREFIX, PERMISSION_USERS_ADMIN};
-use crate::infrastructure::model_promotion_deps::ModelPromotionDeps;
 use crate::interface::system::audit::AuditRepo;
 
 const MODEL_LIFECYCLE_REQUIRED_PERMISSION: &str = PERMISSION_USERS_ADMIN;
@@ -244,7 +244,6 @@ mod tests {
 
     use super::*;
     use crate::adapter::model_promotion_store::FsModelPromotionStore;
-    use crate::common::error::Error;
     use crate::common::error::database::DatabaseError;
     use crate::core::inference::model_promotion::PromoteGate;
     use crate::core::inference::runner::Inference;
@@ -264,6 +263,7 @@ mod tests {
     use crate::interface::detection::model_artifact_resolver::ModelArtifactResolver;
     use crate::interface::detection::model_config_loader::ModelConfigLoader;
     use crate::interface::detection::model_runtime::{ModelRuntime, ModelRuntimeLoader, RuntimeTensor};
+    use crate::interface::error::Error;
 
     struct FailingAuditRepo;
 

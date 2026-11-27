@@ -8,12 +8,12 @@ use net_guardia_abi::model::http_method::{HttpMethod, HttpMethodBitmap};
 use net_guardia_abi::model::ip_address::{AddrPortV4, AddrPortV6, IPv4, IPv6};
 use parking_lot::RwLock;
 
-use crate::common::error::Error;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_address::NativeConvert;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::interface::data_plane::protocol_filter::HttpFilterPort;
 use crate::interface::data_plane::protocol_filter::SshFilterPort;
+use crate::interface::error::Error;
 
 pub struct ProtocolFilter {
     ipv4_http_service: RwLock<HttpServiceWrapper<AddrPortV4>>,

@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "suricata")]
@@ -36,7 +36,7 @@ pub struct SuricataConfig {
 }
 
 impl SuricataConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(
             !self.mirror_interface.is_empty() && self.mirror_interface.len() < 16,
             "suricata.mirror_interface",

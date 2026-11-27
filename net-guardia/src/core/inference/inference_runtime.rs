@@ -5,14 +5,8 @@ use std::time::{Duration, SystemTime};
 use arc_swap::ArcSwap;
 use crossbeam::queue::SegQueue;
 use macros::log;
-use tokio::sync::broadcast;
 use tokio::sync::oneshot;
 
-use crate::adapter::flow_trace_store::FsFlowTraceStore;
-use crate::adapter::model_loading::artifact_resolver::FsModelArtifactResolver;
-use crate::adapter::model_loading::onnx_runtime::OnnxRuntimeLoader;
-use crate::common::error::Error;
-use crate::common::error::io::IOError;
 use crate::core::detection::metrics::FusionMetrics;
 use crate::core::inference::alert::MLAlert;
 use crate::core::inference::connection_feed::ConnectionFeed;
@@ -23,18 +17,23 @@ use crate::core::inference::model_adapter::ModelSourceState;
 use crate::core::inference::model_loader::build_adapter;
 use crate::core::inference::runner::Inference;
 use crate::domain::common::config::AppConfig;
-use crate::domain::common::event::AuditEvent;
-use crate::domain::detection::flow_features::FlowFeatures;
 use crate::domain::detection::flow_tracker::FlowLimits;
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::manifest::ModelManifest;
 use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 use crate::domain::detection::model_files::{MANIFEST_FILENAME, MODELS_DIR};
 use crate::domain::detection::model_source::ModelInfo;
-use crate::infrastructure::flow_trace_logger::{RotationPolicy, TrafficLogger};
 use crate::interface::detection::flow_trace_sink::FlowTraceSink;
 use crate::interface::detection::model_artifact_resolver::ModelArtifactResolver;
 use crate::interface::detection::model_runtime::ModelRuntimeLoader;
+use crate::interface::error::Error;
+
+/// Driven ports the inference runtime is built on; the composition root supplies the adapters.
+pub struct InferencePorts {
+    pub model_runtime_loader: Arc<dyn ModelRuntimeLoader>,
+    pub model_artifact_resolver: Arc<dyn ModelArtifactResolver>,
+    pub flow_trace_sink: Option<Arc<dyn FlowTraceSink>>,
+}
 
 pub struct InferenceRuntime {
     pub ml_alert: Arc<MLAlert>,
@@ -52,14 +51,17 @@ impl InferenceRuntime {
         inference_config: Arc<MLInferenceConfig>,
         ml_manifest: Option<ModelManifest>,
         drift_detector: DriftDetectorHandle,
-        audit_tx: broadcast::Sender<AuditEvent>,
         connection_feed: Arc<ConnectionFeed>,
+        ports: InferencePorts,
     ) -> Result<Self, Error> {
+        let InferencePorts {
+            model_runtime_loader,
+            model_artifact_resolver,
+            flow_trace_sink,
+        } = ports;
         let config = app_config.load();
         let batch_size = config.ml.inference.inference_batch_size;
         let onnx_load_timeout = Duration::from_secs(config.ml.inference.onnx_load_timeout_secs);
-        let model_runtime_loader: Arc<dyn ModelRuntimeLoader> = Arc::new(OnnxRuntimeLoader);
-        let model_artifact_resolver: Arc<dyn ModelArtifactResolver> = Arc::new(FsModelArtifactResolver);
 
         let initial_state = match ml_manifest.as_ref() {
             Some(manifest) => {
@@ -114,31 +116,6 @@ impl InferenceRuntime {
         let ml_inference = Arc::new(Inference::new(initial_state, app_config.clone()));
         let ml_alert = Arc::new(MLAlert::new(config.ml.alert_channel_capacity));
 
-        let traffic_logger = if config.ml.inference.traffic_logging_mode {
-            let csv_path = config.ml.inference.traffic_log_csv_path.clone();
-            let mut header = FlowFeatures::all_feature_names_owned().to_vec();
-            header.push("Label".to_string());
-            let base_path = PathBuf::from(&csv_path);
-            let policy = RotationPolicy {
-                max_file_bytes: config.ml.flow_trace.max_file_bytes,
-                max_file_age: Duration::from_secs(config.ml.flow_trace.max_file_age_secs),
-                total_budget_bytes: config.ml.flow_trace.total_budget_bytes,
-            };
-            let logger = TrafficLogger::new(
-                &base_path,
-                header,
-                policy,
-                config.ml.flow_trace.traffic_logger_channel_capacity,
-                Some(audit_tx.clone()),
-                Arc::new(FsFlowTraceStore),
-            )
-            .map_err(|e| IOError::CreateFileFailed(csv_path.clone(), e))?;
-            log!(MLLog::TrafficLoggingEnabled(csv_path));
-            Some(Arc::new(logger) as Arc<dyn FlowTraceSink>)
-        } else {
-            None
-        };
-
         let engine_config = EngineConfig {
             max_flows: config.ml.inference.max_concurrent_flows,
             min_packets: config.ml.inference.min_packets_for_inference,
@@ -168,7 +145,7 @@ impl InferenceRuntime {
                 limits: flow_limits,
                 connection_feed,
             },
-            traffic_logger,
+            flow_trace_sink,
         ));
 
         let fusion_metrics = Arc::new(FusionMetrics::new());

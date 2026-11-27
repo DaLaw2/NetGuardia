@@ -1,4 +1,4 @@
-use crate::common::error::Error;
+use crate::interface::error::Error;
 
 pub trait GeoBlockPort: Send + Sync {
     fn list_blocked(&self) -> Vec<String>;

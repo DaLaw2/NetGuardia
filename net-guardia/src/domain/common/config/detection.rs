@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "fusion")]
@@ -62,7 +62,7 @@ pub struct DetectionConfig {
 }
 
 impl DetectionConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.cleanup_interval_secs > 0, "detection.cleanup_interval_secs")?;
         self.fusion.validate()?;
         self.beaconing.validate()?;
@@ -71,7 +71,7 @@ impl DetectionConfig {
 }
 
 impl FusionConfig {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.max_dedup_entries > 0, "detection.fusion.max_dedup_entries")?;
         require_config_field(
             self.source_count_max_entries > 0,
@@ -86,7 +86,7 @@ impl FusionConfig {
 }
 
 impl BeaconingConfig {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.min_observations > 0, "detection.beaconing.min_observations")?;
         require_config_field(
             self.analysis_interval_secs > 0,
@@ -114,7 +114,7 @@ impl BeaconingConfig {
 }
 
 impl FlowStatsConfig {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), SystemError> {
         require_config_field(
             self.max_snapshot_entries > 0,
             "detection.flow_stats.max_snapshot_entries",

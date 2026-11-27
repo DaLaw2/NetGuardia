@@ -2,9 +2,9 @@ use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
-use crate::common::error::Error;
 use crate::common::error::notification::NotificationError;
 use crate::domain::common::config::notification::SmtpConfig;
+use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::{EmailSender, EmailSenderFactory};
 use crate::interface::system::secret_store::SecretStorePort;
 

@@ -153,7 +153,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
-    use crate::common::error::Error;
+    use crate::interface::error::Error;
     use crate::interface::reporting::email_sender::{EmailSender, EmailSenderFactory};
 
     #[derive(Default)]

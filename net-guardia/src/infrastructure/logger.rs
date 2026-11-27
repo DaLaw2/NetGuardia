@@ -11,10 +11,10 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, filter, reload};
 
-use crate::common::error::Error;
 use crate::common::error::io::IOError;
 use crate::domain::common::config::AppConfig;
 use crate::infrastructure::log_buffer::{LogBuffer, LogBufferLayer};
+use crate::interface::error::Error;
 use crate::interface::system::system_control::LogLevelControl;
 
 pub trait FilterControl: Send + Sync {

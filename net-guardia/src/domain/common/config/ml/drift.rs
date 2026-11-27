@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "ml")]
@@ -15,7 +15,7 @@ pub struct DriftConfig {
 }
 
 impl DriftConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.window_secs > 0, "ml.drift.window_secs")?;
         require_config_field(self.max_snapshots > 0, "ml.drift.max_snapshots")?;
         require_config_field(self.channel_capacity > 0, "ml.drift.channel_capacity")

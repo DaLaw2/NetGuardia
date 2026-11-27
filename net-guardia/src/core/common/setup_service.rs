@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::domain::identity::auth::DEFAULT_ADMIN_USERNAME;
 use crate::domain::identity::validation::validate_password;
+use crate::interface::error::Error;
 use crate::interface::identity::password_hasher::PasswordHasher;
 use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;

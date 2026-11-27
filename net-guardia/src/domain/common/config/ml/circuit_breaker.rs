@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "ml")]
@@ -15,7 +15,7 @@ pub struct CircuitBreakerConfig {
 }
 
 impl CircuitBreakerConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.threshold > 0, "ml.circuit_breaker.threshold")?;
         require_config_field(self.window_secs > 0, "ml.circuit_breaker.window_secs")
     }

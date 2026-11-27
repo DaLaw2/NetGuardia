@@ -7,18 +7,18 @@ use chrono::{Duration as ChronoDuration, Utc};
 use macros::log;
 use tokio::task::spawn_blocking;
 
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
-use crate::common::utils::ip_address::ip_version_from_str;
 use crate::core::common::enforce_mode_handler::ENFORCE_LEVEL_ENFORCE;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::common::event::{DetectionDiagnostic, ThreatDetectedEvent};
 use crate::domain::common::notification::AlertPayload;
+use crate::domain::data_plane::ip_classify::ip_version_from_str;
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
 use crate::domain::response::outcome::FallbackOutcome;
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
 use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::error::Error;
 
 const RATE_LIMIT_FACTOR_MIN: f64 = 0.01;
 const RATE_LIMIT_FACTOR_MAX: f64 = 1.0;

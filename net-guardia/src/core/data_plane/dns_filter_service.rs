@@ -4,12 +4,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use macros::log;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
+use crate::interface::error::Error;
 
 pub struct DnsFilterService {
     db: Arc<dyn DnsEnforcementPort>,

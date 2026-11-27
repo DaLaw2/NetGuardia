@@ -4,10 +4,10 @@ use macros::log;
 
 use super::html::escape;
 use super::report_data_builder::build_report_data;
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::common::log::reporting::ReportingLog;
 use crate::domain::report::data::ReportData;
+use crate::interface::error::Error;
 use crate::interface::reporting::html_report_writer::HtmlReportWriter;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 

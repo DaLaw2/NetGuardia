@@ -5,12 +5,12 @@ use std::sync::Arc;
 use macros::log;
 use net_guardia_abi::model::http_method::HttpMethod;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::protocol_filter::{SshIpList, ip_version, socket_ip_version};
 use crate::interface::data_plane::protocol_filter::{HttpFilterPort, SshFilterPort};
 use crate::interface::data_plane::protocol_filter_repo::ProtocolFilterRepo;
+use crate::interface::error::Error;
 
 /// Applies HTTP/SSH protocol-filter changes to the eBPF maps and persists the resulting
 /// state, rolling the map back when persistence fails so both stay in sync.

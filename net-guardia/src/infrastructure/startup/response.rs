@@ -8,7 +8,6 @@ use crate::adapter::geoip::GeoIpService;
 use crate::adapter::notification::smtp::SmtpClientFactory;
 use crate::adapter::telegram::{TelegramAdapter, TelegramAdapterFactory};
 use crate::adapter::webhook_sender::ReqwestWebhookSender;
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::common::log::notification::NotificationLog;
 use crate::core::common::config_service::ConfigService;
@@ -35,6 +34,7 @@ use crate::interface::data_plane::protocol_filter::{HttpFilterPort, SshFilterPor
 use crate::interface::data_plane::protocol_filter_repo::ProtocolFilterRepo;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
+use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
 use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory};
 use crate::interface::response::soar::SoarControlRepo;

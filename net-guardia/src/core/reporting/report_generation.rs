@@ -4,8 +4,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 
 use super::report_engine;
-use crate::common::error::Error;
 use crate::domain::common::config::AppConfig;
+use crate::interface::error::Error;
 use crate::interface::reporting::html_report_writer::HtmlReportWriter;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 

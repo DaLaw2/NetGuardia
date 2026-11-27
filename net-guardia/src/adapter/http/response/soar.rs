@@ -6,15 +6,16 @@ use serde::Deserialize;
 
 use crate::adapter::http::helpers::{bad_request, internal_error, not_found, ok_json_or_error, ok_or_error};
 use crate::adapter::http::middleware::extractor::AuthClaims;
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::core::response::engine::SoarEngine;
 use crate::core::response::playbook_service::PlaybookService;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{DetectionSource, ThreatDetectedEvent};
 use crate::domain::data_plane::error::EbpfError;
+use crate::domain::response::condition::CreateConditionInput;
 use crate::domain::response::playbook_validator;
-use crate::interface::response::playbook_data::{ActionInput, CreateConditionInput, CreatePlaybookInput};
+use crate::interface::error::Error;
+use crate::interface::response::playbook_data::{ActionInput, CreatePlaybookInput};
 
 const DEFAULT_DRY_RUN_DEST_IP: &str = "0.0.0.0";
 const DEFAULT_DRY_RUN_FLOW_COUNT: u32 = 1;

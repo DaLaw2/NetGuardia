@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::common::error::Error;
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait SystemStateRepo: Send + Sync {

@@ -3,12 +3,12 @@ use std::sync::atomic::AtomicU8;
 
 use arc_swap::ArcSwap;
 
-use crate::common::error::Error;
 use crate::core::response::matcher::PlaybookMatcher;
 use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
 use crate::domain::common::config::AppConfig;
 use crate::interface::data_plane::access_control::AccessControlPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
+use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
 use crate::interface::response::notification::AlertNotifier;
 use crate::interface::response::soar::SoarControlRepo;

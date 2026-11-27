@@ -5,11 +5,11 @@ use net_guardia_abi::model::dns_name::DnsName;
 
 use net_guardia_abi::define::offset::{ETHER_TYPE_IPV4, ETHER_TYPE_IPV6};
 
-use crate::common::error::Error;
-use crate::common::utils::packet_parser::l3_header;
 use crate::domain::data_plane::error::EbpfError;
+use crate::domain::data_plane::packet_parser::l3_header;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
+use crate::interface::error::Error;
 
 const IPV4_MIN_HEADER_LEN: usize = 20;
 const IPV6_HEADER_LEN: usize = 40;

@@ -21,11 +21,11 @@ use crate::adapter::ebpf::geo_block::GeoBlock;
 use crate::adapter::ebpf::protocol_filter::ProtocolFilter;
 use crate::adapter::ebpf::rate_limit::RateLimitConfig;
 use crate::adapter::ebpf::xsk_manager::XskManager;
-use crate::common::error::Error;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 use crate::interface::data_plane::packet_sink::PacketSink;
+use crate::interface::error::Error;
 
 pub struct EbpfServices {
     pub xsk_manager: Arc<XskManager>,

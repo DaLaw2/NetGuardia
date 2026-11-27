@@ -4,11 +4,11 @@ use std::str::FromStr;
 use chrono::{Duration as ChronoDuration, Local};
 use serde::de::DeserializeOwned;
 
-use crate::common::error::Error;
 use crate::domain::report::data::{
     BlockedIpItem, ExecutiveSummary, GeoItem, ReportData, SoarActivity, SystemHealthSummary, ThreatBreakdownItem,
 };
 use crate::domain::report::error::ReportError;
+use crate::interface::error::Error;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 
 async fn parsed_snapshot<T>(db: &dyn ReportSnapshotRepo, key: &str, default: T) -> Result<T, Error>

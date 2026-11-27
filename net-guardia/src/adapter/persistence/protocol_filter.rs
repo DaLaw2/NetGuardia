@@ -6,10 +6,10 @@ use net_guardia_abi::model::http_method::HttpMethod;
 use rusqlite::params;
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::domain::data_plane::protocol_filter::{ProtocolFilterSnapshot, SshIpList};
 use crate::interface::data_plane::protocol_filter_repo::ProtocolFilterRepo;
+use crate::interface::error::Error;
 
 const SSH_WHITE_LIST_MODE_ID: i64 = 1;
 
