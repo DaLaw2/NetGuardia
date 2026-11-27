@@ -8,6 +8,7 @@ use actix_web::http::Method;
 use actix_web::{Error as ActixError, HttpMessage, web};
 use macros::log;
 
+use crate::adapter::http::middleware::routed_path;
 use crate::common::log::audit::AuditLog;
 use crate::domain::common::config::constants::AUDIT_ACTOR_SECURITY_ADMIN_PREFIX;
 use crate::domain::identity::auth::Claims;
@@ -62,7 +63,7 @@ where
             return Box::pin(async move { service.call(req).await });
         }
         let method = req.method().to_string();
-        let path = req.path().to_string();
+        let path = routed_path(&req);
         let audit_repo = req.app_data::<web::Data<dyn AuditRepo>>().cloned();
 
         Box::pin(async move {

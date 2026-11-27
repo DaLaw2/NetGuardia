@@ -10,6 +10,7 @@ use actix_web::{Error as ActixError, HttpMessage, HttpResponse, web};
 use macros::log;
 
 use crate::adapter::http::helpers::json_error;
+use crate::adapter::http::middleware::routed_path;
 use crate::adapter::http::session::SessionCookieService;
 use crate::core::identity::session_service::SessionService;
 use crate::domain::common::config::constants::{
@@ -129,7 +130,7 @@ where
         let service = Rc::clone(&self.service);
 
         Box::pin(async move {
-            let path = req.path().to_string();
+            let path = routed_path(&req);
 
             if is_auth_exempt_request(&path, req.method()) {
                 let res = service.call(req).await?.map_into_left_body();
@@ -253,7 +254,7 @@ where
 mod tests {
     use actix_web::http::Method;
 
-    use super::{is_auth_exempt_request, required_permission};
+    use super::{is_auth_exempt_request, required_permission, routed_path};
 
     #[test]
     fn api_key_collection_requires_admin_permission() {
@@ -318,6 +319,15 @@ mod tests {
         assert_eq!(
             required_permission("/api/report/generate", &Method::POST),
             Some("system:write".to_string())
+        );
+    }
+
+    #[test]
+    fn permission_check_sees_the_decoded_path() {
+        let req = actix_web::test::TestRequest::with_uri("/api/%61cl/rules").to_srv_request();
+        assert_eq!(
+            required_permission(&routed_path(&req), &Method::POST),
+            Some("access_control:write".to_string())
         );
     }
 
