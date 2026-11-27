@@ -8,6 +8,8 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DEV_SCRIPT="$ROOT_DIR/deploy/scripts/dev.sh"
+# Hardware-queue count of the NetGuardia-facing veth pairs; >1 exercises per-queue XSK binding.
+VETH_QUEUES="${VETH_QUEUES:-1}"
 NG_API="http://10.10.3.10:8080"
 ADMIN_USER="admin"
 ADMIN_PASSWORD="E2eAdmin20040421!"
@@ -251,7 +253,8 @@ shutdown_net_guardia() {
     pids="$(find_net_guardia_pids || true)"
     if [[ -n "$pids" ]]; then
         had_inner_process=1
-        ng_exec "kill -INT $pids || true"
+        # systemd stops the service with SIGTERM; the clean-shutdown check below covers that path.
+        ng_exec "kill -TERM $pids || true"
         local deadline=$((SECONDS + 30))
         while (( SECONDS < deadline )); do
             [[ -z "$(find_net_guardia_pids || true)" ]] && break
@@ -297,6 +300,19 @@ cleanup() {
 }
 
 trap cleanup EXIT
+
+# Sum of XDP redirects counted on veth RX queues 1..N-1 of an interface in the netguardia netns.
+redirects_beyond_queue0() {
+    local ifname="$1"
+    local total
+    total="$(ng_exec "ethtool -S $ifname" | awk '/rx_queue_[1-9][0-9]*_xdp_redirect:/ {sum += $2} END {print sum + 0}')"
+    (( total > 0 ))
+}
+
+# Many short TCP connections spread over the veth queues; every one must complete.
+concurrent_flows_forwarded() {
+    external_exec "fails=0; for i in \$(seq 1 40); do curl -fsS --max-time 5 -o /dev/null http://10.10.2.2/ || fails=\$((fails + 1)); done; [ \$fails -eq 0 ]"
+}
 
 setup_ipv6_topology() {
     external_exec "ip -6 addr add fd00:1::2/64 dev ext-eth0 2>/dev/null || true; ip -6 addr add fd00:1::5/64 dev ext-eth0 2>/dev/null || true; ip -6 route replace default via fd00:1::1"
@@ -493,7 +509,7 @@ echo "  NetGuardia eBPF E2E Gate"
 echo "=========================================="
 
 echo "--- Environment setup ---"
-run_sudo "$DEV_SCRIPT"
+run_sudo env VETH_QUEUES="$VETH_QUEUES" "$DEV_SCRIPT"
 detect_runtime
 kill_existing_net_guardia
 detach_xdp_links
@@ -507,7 +523,10 @@ check "setup/status becomes reachable" wait_for_http
 check "setup completion starts full system" complete_setup_if_needed
 check "ng-ext XDP attach logged" wait_for_log "XDP attached to ng-ext"
 check "ng-int XDP attach logged" wait_for_log "XDP attached to ng-int"
-check "XSK queue starts" wait_for_log "Queue pair 0 started successfully"
+check "XSK queue starts" wait_for_log "AF_XDP socket on ng-ext queue 0 started"
+last_queue=$((VETH_QUEUES - 1))
+check "XSK binds every ng-ext queue" wait_for_log "AF_XDP socket on ng-ext queue ${last_queue} started"
+check "XSK binds every ng-int queue" wait_for_log "AF_XDP socket on ng-int queue ${last_queue} started"
 check "full system initialized" wait_for_log "Full system initialization complete"
 check "login succeeds" login
 
@@ -581,6 +600,13 @@ api_expect_ok DELETE /api/filter/dns/blacklist '{"domains":["evil.example.com"]}
 
 echo "--- GeoIP block ---"
 check "GeoIP block counter increases" geo_block_counter_increases
+
+if (( VETH_QUEUES > 1 )); then
+    echo "--- Multi-queue XSK ---"
+    check "Traffic redirected from ng-ext queues other than 0" redirects_beyond_queue0 ng-ext
+    check "Traffic redirected from ng-int queues other than 0" redirects_beyond_queue0 ng-int
+    check "Concurrent flows on all queues are forwarded" concurrent_flows_forwarded
+fi
 
 echo "--- Graceful shutdown ---"
 cleanup_api_state
