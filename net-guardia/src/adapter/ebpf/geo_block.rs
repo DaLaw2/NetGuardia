@@ -6,12 +6,14 @@ use aya::Ebpf;
 use aya::maps::MapData;
 use aya::maps::lpm_trie::{Key, LpmTrie};
 use ipnetwork::IpNetwork;
+use macros::log;
 use maxminddb::Reader;
 use parking_lot::RwLock;
 use serde::Deserialize;
 
 use crate::common::error::Error;
 use crate::common::error::io::IOError;
+use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
@@ -49,7 +51,11 @@ impl GeoBlock {
         let v6_trie = LpmTrie::try_from(v6_map).map_err(EbpfError::MapOperationError)?;
 
         let db_path = app_config.load().acl.geoip_db_path.clone();
-        let _ = Reader::open_readfile(&db_path).map_err(|e| IOError::OpenFileFailed(db_path.clone(), e))?;
+        // A missing GeoIP database disables country blocking only; ACL, rate limits and forwarding
+        // must keep working. The index is opened lazily and reports the error on first use.
+        if let Err(err) = Reader::open_readfile(&db_path) {
+            log!(DataPlaneLog::GeoIpUnavailable(format!("{db_path}: {err}")));
+        }
 
         Ok(Self {
             geo_block_v4: RwLock::new(Some(v4_trie)),

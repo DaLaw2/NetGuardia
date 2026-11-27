@@ -196,6 +196,20 @@ build {
     destination = "/tmp/netguardia-keygen.sh"
   }
 
+  provisioner "shell" {
+    inline = ["mkdir -p /tmp/ngsrc/net-guardia/static/geo"]
+  }
+
+  provisioner "file" {
+    source      = "../models"
+    destination = "/tmp/ngsrc"
+  }
+
+  provisioner "file" {
+    source      = "../net-guardia/static/geo/dbip-city-lite.mmdb"
+    destination = "/tmp/ngsrc/net-guardia/static/geo/dbip-city-lite.mmdb"
+  }
+
   # ------ Debug binary gate ------
 
   provisioner "shell" {
@@ -231,14 +245,14 @@ build {
       "chmod +x /tmp/install.sh",
 
       "# Lay out deploy dir structure so install.sh can find service/logrotate files",
-      "sudo mkdir -p /tmp/deploy/scripts",
-      "cp /tmp/install.sh /tmp/deploy/scripts/install.sh",
-      "cp /tmp/netguardia.service /tmp/deploy/netguardia.service",
-      "cp /tmp/logrotate.conf /tmp/deploy/logrotate.conf",
-      "cp /tmp/netguardia-keygen.service /tmp/deploy/netguardia-keygen.service",
-      "cp /tmp/netguardia-keygen.sh /tmp/deploy/scripts/netguardia-keygen.sh",
+      "mkdir -p /tmp/ngsrc/deploy/scripts",
+      "cp /tmp/install.sh /tmp/ngsrc/deploy/scripts/install.sh",
+      "cp /tmp/netguardia.service /tmp/ngsrc/deploy/netguardia.service",
+      "cp /tmp/logrotate.conf /tmp/ngsrc/deploy/logrotate.conf",
+      "cp /tmp/netguardia-keygen.service /tmp/ngsrc/deploy/netguardia-keygen.service",
+      "cp /tmp/netguardia-keygen.sh /tmp/ngsrc/deploy/scripts/netguardia-keygen.sh",
 
-      "sudo /tmp/deploy/scripts/install.sh --local /tmp/net-guardia"
+      "sudo /tmp/ngsrc/deploy/scripts/install.sh --local /tmp/net-guardia"
     ]
   }
 

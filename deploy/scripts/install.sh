@@ -123,6 +123,29 @@ else
     warn "netguardia.service not found at ${DEPLOY_DIR}/netguardia.service — skipping"
 fi
 
+# ── Install runtime assets ───────────────────────────────────────────────────
+# The service resolves models/ and the GeoIP database relative to WorkingDirectory,
+# so both must exist under INSTALL_DIR or detection fails to start.
+REPO_ROOT="$(cd "${DEPLOY_DIR}/.." && pwd)"
+MODELS_SRC="${REPO_ROOT}/models"
+GEOIP_REL="net-guardia/static/geo/dbip-city-lite.mmdb"
+GEOIP_SRC="${REPO_ROOT}/${GEOIP_REL}"
+
+if [[ -f "${INSTALL_DIR}/models/manifest.yaml" ]]; then
+    info "Keeping existing model bundle in ${INSTALL_DIR}/models"
+else
+    [[ -f "${MODELS_SRC}/manifest.yaml" ]] || fatal "Model bundle not found at ${MODELS_SRC}; run install.sh from a repository checkout"
+    info "Installing model bundle"
+    cp -r "${MODELS_SRC}" "${INSTALL_DIR}/models"
+fi
+
+if [[ -f "${GEOIP_SRC}" ]] && ! head -c 128 "${GEOIP_SRC}" | grep -q "git-lfs"; then
+    info "Installing GeoIP database"
+    install -D -m 0644 "${GEOIP_SRC}" "${INSTALL_DIR}/${GEOIP_REL}"
+else
+    warn "GeoIP database missing or still a Git LFS pointer (run 'git lfs pull'); country blocking will be disabled"
+fi
+
 # ── Install logrotate config ─────────────────────────────────────────────────
 if [[ -f "${DEPLOY_DIR}/logrotate.conf" ]]; then
     info "Installing logrotate config"
