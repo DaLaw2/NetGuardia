@@ -16,6 +16,22 @@ struct TrackedFlow {
 
 type FlowEntry = Arc<Mutex<TrackedFlow>>;
 
+/// A flow waiting for inference. [`Self::priority`] puts never-inferred flows first, then the
+/// flows whose last inference is oldest, so a fixed per-tick budget rotates through every active
+/// flow instead of re-serving whichever flows the cache happens to iterate first.
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimCandidate {
+    pub key: FlowKey,
+    pub last_inferred_us: u64,
+    pub start_time_us: u64,
+}
+
+impl ClaimCandidate {
+    pub fn priority(&self) -> (u64, u64) {
+        (self.last_inferred_us, self.start_time_us)
+    }
+}
+
 pub struct FlowTracker {
     active: Cache<FlowKey, FlowEntry>,
     limits: FlowLimits,
@@ -107,19 +123,35 @@ impl FlowTracker {
             .collect()
     }
 
-    pub fn get_uninferred_flows(&self, limit: usize) -> Vec<FlowSnapshot> {
-        let mut clones = Vec::new();
-        for (_, entry) in self.active.iter() {
-            if clones.len() >= limit {
-                break;
-            }
-            let mut tracked = entry.lock();
-            if tracked.data.last_time_us > tracked.last_inferred_us {
-                clones.push(tracked.data.clone());
+    /// Lists flows with packets newer than their last inference that pass `eligible`, without
+    /// claiming them. The caller picks the batch across all trackers and calls [`Self::claim`].
+    pub fn uninferred_candidates(&self, eligible: impl Fn(&FlowData) -> bool) -> Vec<ClaimCandidate> {
+        self.active
+            .iter()
+            .filter_map(|(key, entry)| {
+                let tracked = entry.lock();
+                (tracked.data.last_time_us > tracked.last_inferred_us && eligible(&tracked.data)).then(|| {
+                    ClaimCandidate {
+                        key: *key,
+                        last_inferred_us: tracked.last_inferred_us,
+                        start_time_us: tracked.data.start_time_us,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Snapshots the given flows and marks them inferred up to their latest packet. Flows evicted
+    /// since they were listed are skipped.
+    pub fn claim(&self, keys: &[FlowKey]) -> Vec<FlowSnapshot> {
+        keys.iter()
+            .filter_map(|key| {
+                let entry = self.active.get(key)?;
+                let mut tracked = entry.lock();
                 tracked.last_inferred_us = tracked.data.last_time_us;
-            }
-        }
-        clones.iter().map(FlowSnapshot::from_flow_data).collect()
+                Some(FlowSnapshot::from_flow_data(&tracked.data))
+            })
+            .collect()
     }
 
     pub fn flow_count(&self) -> usize {
@@ -201,6 +233,43 @@ mod tests {
         }
     }
 
+    fn claim_all(tracker: &FlowTracker) -> Vec<FlowSnapshot> {
+        let keys: Vec<_> = tracker.uninferred_candidates(|_| true).iter().map(|c| c.key).collect();
+        tracker.claim(&keys)
+    }
+
+    #[test]
+    fn claimed_flows_yield_priority_to_unserved_flows() {
+        let tracker = FlowTracker::new(10000, test_limits());
+        let mut other = make_packet(1_000_000, TCP_SYN);
+        other.src_port = 23456;
+        tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
+        tracker.process_packet(other, false);
+        let served = tracker
+            .uninferred_candidates(|_| true)
+            .into_iter()
+            .map(|c| c.key)
+            .find(|key| key.src_port == 12345)
+            .expect("served flow");
+        tracker.claim(&[served]);
+
+        tracker.process_packet(make_packet(2_000_000, TCP_ACK), false);
+        let mut candidates = tracker.uninferred_candidates(|_| true);
+        candidates.sort_by_key(|c| c.priority());
+
+        assert_eq!(candidates.len(), 2);
+        assert_ne!(candidates[0].key, served);
+    }
+
+    #[test]
+    fn ineligible_flows_are_not_claimed() {
+        let tracker = FlowTracker::new(10000, test_limits());
+        tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
+
+        assert!(tracker.uninferred_candidates(|_| false).is_empty());
+        assert_eq!(tracker.uninferred_candidates(|_| true).len(), 1);
+    }
+
     fn sync_count(tracker: &FlowTracker) -> usize {
         tracker.active.run_pending_tasks();
         tracker.flow_count()
@@ -238,14 +307,14 @@ mod tests {
         tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
         tracker.process_packet(make_packet(1_001_000, TCP_ACK), false);
 
-        let first_snapshot = tracker.get_uninferred_flows(10);
+        let first_snapshot = claim_all(&tracker);
         assert_eq!(first_snapshot[0].packet_count, 2);
 
         tracker.process_packet(make_packet(1_002_000, TCP_ACK), false);
         tracker.process_packet(make_packet(1_003_000, TCP_ACK), false);
         tracker.process_packet(make_packet(1_004_000, TCP_ACK), false);
 
-        let second_snapshot = tracker.get_uninferred_flows(10);
+        let second_snapshot = claim_all(&tracker);
         assert_eq!(second_snapshot[0].packet_count, 5);
     }
 

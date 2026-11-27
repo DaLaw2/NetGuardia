@@ -54,9 +54,6 @@ pub struct FlowSnapshot {
     pub start_time_us: u64,
     pub last_time_us: u64,
     pub packet_count: usize,
-    pub fwd_packet_count: usize,
-    pub bwd_packet_count: usize,
-    pub total_bytes: u64,
     pub feature_stats: FeatureStats,
 }
 
@@ -68,9 +65,6 @@ impl FlowSnapshot {
             start_time_us: flow.start_time_us,
             last_time_us: flow.last_time_us,
             packet_count: flow.packet_count(),
-            fwd_packet_count: flow.fwd_packets.len(),
-            bwd_packet_count: flow.bwd_packets.len(),
-            total_bytes: flow.fwd_total_bytes + flow.bwd_total_bytes,
             feature_stats: FeatureStats::compute(flow),
         }
     }

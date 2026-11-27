@@ -11,11 +11,12 @@ use super::alert::MLAlert;
 use super::drift_detector::DriftDetectorHandle;
 use super::runner::Inference;
 use crate::core::inference::aggregator::AttackAggregator;
+use crate::core::inference::flow_tracker::ClaimCandidate;
 use crate::core::inference::flow_tracker::FlowTracker;
 use crate::domain::common::config::constants::KNOWN_C2_PORTS;
 use crate::domain::data_plane::user_packet::UserPacket;
 use crate::domain::detection::flow_features::FlowFeatures;
-use crate::domain::detection::flow_tracker::{FlowLimits, FlowSnapshot};
+use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::ml_detection::{FlowKey, InferenceStats};
 use crate::interface::data_plane::packet_sink::{PacketSink, PacketSinkFactory};
@@ -109,6 +110,16 @@ impl Engine {
         self.flow_trace_sink.as_ref().map(|sink| sink.directory())
     }
 
+    fn is_eligible(&self, flow: &FlowData) -> bool {
+        flow.packet_count() >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
+            && !Self::is_strong_benign(
+                &flow.flow_key,
+                flow.fwd_packets.len(),
+                flow.bwd_packets.len(),
+                flow.fwd_total_bytes + flow.bwd_total_bytes,
+            )
+    }
+
     fn is_strong_benign(flow_key: &FlowKey, fwd_count: usize, bwd_count: usize, total_bytes: u64) -> bool {
         match flow_key.protocol {
             TCP_PROTOCOL if flow_key.dst_port == HTTPS_PORT => fwd_count > 0 && bwd_count > 0,
@@ -162,7 +173,6 @@ impl Engine {
     }
 
     fn run_inference_tick(&self) {
-        let mut all_flows = Vec::new();
         let mut total_count = 0;
         let now_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -173,29 +183,33 @@ impl Engine {
             tracker.cleanup_stale_flows(now_us);
         }
 
-        for tracker in &self.trackers {
+        let mut candidates = Vec::new();
+        for (tracker_index, tracker) in self.trackers.iter().enumerate() {
             total_count += tracker.flow_count();
-            all_flows.extend(
+            candidates.extend(
                 tracker
-                    .get_uninferred_flows(self.batch_size)
+                    .uninferred_candidates(|flow| self.is_eligible(flow))
                     .into_iter()
-                    .filter(|flow| {
-                        let total_packets = flow.packet_count;
-                        total_packets
-                            >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
-                            && !Self::is_strong_benign(
-                                &flow.flow_key,
-                                flow.fwd_packet_count,
-                                flow.bwd_packet_count,
-                                flow.total_bytes,
-                            )
-                    }),
+                    .map(|candidate| (tracker_index, candidate)),
             );
+        }
+        let eligible_count = candidates.len();
+        select_claims(&mut candidates, self.batch_size);
+        let mut all_flows = Vec::with_capacity(candidates.len());
+        for (tracker_index, tracker) in self.trackers.iter().enumerate() {
+            let keys: Vec<_> = candidates
+                .iter()
+                .filter(|(index, _)| *index == tracker_index)
+                .map(|(_, candidate)| candidate.key)
+                .collect();
+            if !keys.is_empty() {
+                all_flows.extend(tracker.claim(&keys));
+            }
         }
 
         log!(MLLog::FlowStats(
             total_count,
-            all_flows.len(),
+            eligible_count,
             self.min_packets,
             format!("{} trackers", self.trackers.len())
         ));
@@ -287,6 +301,14 @@ impl Engine {
         }
 
         self.aggregator.cleanup();
+    }
+}
+
+/// Keeps the `batch` highest-priority candidates across all trackers.
+fn select_claims(candidates: &mut Vec<(usize, ClaimCandidate)>, batch: usize) {
+    if candidates.len() > batch {
+        candidates.select_nth_unstable_by_key(batch, |(_, candidate)| candidate.priority());
+        candidates.truncate(batch);
     }
 }
 
