@@ -368,7 +368,6 @@ impl Inference {
                 candidate.as_ref().map(|c| c.attack_type),
                 DetectionScores {
                     confidence: candidate.as_ref().map(|c| c.confidence).unwrap_or(scores.confidence),
-                    alert_threshold: candidate.as_ref().map(|c| c.alert_threshold).unwrap_or(1.0),
                     ae: scores.ae,
                     anomaly: scores.anomaly,
                     c2: scores.c2,
@@ -512,7 +511,6 @@ struct PipelineOutputs<'a> {
 #[derive(Clone, Copy)]
 struct RuleCandidate {
     confidence: f32,
-    alert_threshold: f32,
     attack_type: CanonicalAttackType,
 }
 
@@ -547,7 +545,6 @@ fn detection_scores_from_roles(
 ) -> DetectionScores {
     let mut scores = DetectionScores {
         confidence: 0.0,
-        alert_threshold: 1.0,
         ae: 0.0,
         anomaly: 0.0,
         c2: 0.0,
@@ -603,7 +600,6 @@ fn evaluate_rule(
             attack_type_from_mapping(attack, outputs, labels, normal_label, pipeline_outputs, row_idx).map(
                 |attack_type| RuleCandidate {
                     confidence: value,
-                    alert_threshold: threshold,
                     attack_type,
                 },
             )
@@ -619,7 +615,6 @@ fn evaluate_rule(
             attack_type_from_mapping(attack, outputs, labels, normal_label, pipeline_outputs, row_idx).map(
                 |attack_type| RuleCandidate {
                     confidence,
-                    alert_threshold: min_confidence,
                     attack_type,
                 },
             )
@@ -664,7 +659,6 @@ fn build_flow_key_label(flow: &FlowSnapshot) -> String {
 
 struct DetectionScores {
     confidence: f32,
-    alert_threshold: f32,
     ae: f32,
     anomaly: f32,
     c2: f32,
@@ -687,7 +681,6 @@ fn detection_result(
         is_attack,
         attack_type,
         confidence: scores.confidence,
-        alert_threshold: scores.alert_threshold,
         ae_score: scores.ae,
         anomaly_score: scores.anomaly,
         c2_score: scores.c2,
@@ -783,7 +776,6 @@ mod tests {
 
         assert_eq!(candidate.attack_type, CanonicalAttackType::BotActivity);
         assert!((candidate.confidence - 0.92).abs() < 1e-6);
-        assert!((candidate.alert_threshold - 0.7).abs() < 1e-6);
     }
 
     #[test]

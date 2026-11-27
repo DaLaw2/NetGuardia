@@ -1,5 +1,9 @@
 use aya::Ebpf;
 use aya::maps::{Array, MapData};
+use net_guardia_abi::define::rate_limit::{CFG_DNS_RATE, CFG_PACKET_RATE, CFG_SYN_RATE, CFG_UDP_RATE, CFG_WINDOW_NS};
+use net_guardia_abi::define::setting::{
+    DEFAULT_DNS_RATE, DEFAULT_PACKET_RATE, DEFAULT_SYN_RATE, DEFAULT_UDP_RATE, DEFAULT_WINDOW_NS,
+};
 use parking_lot::Mutex;
 
 use crate::common::error::Error;
@@ -25,11 +29,13 @@ impl RateLimitConfig {
         }
     }
 
-    fn get_at(&self, index: u32) -> Result<u64, Error> {
+    /// Returns the limit the XDP program actually enforces: an unset (zero) slot falls back to the
+    /// same compiled-in default that `get_config` uses on the kernel side.
+    fn get_at(&self, index: u32, default: u64) -> Result<u64, Error> {
         let guard = self.config_map.lock();
         let map = guard.as_ref().ok_or(EbpfError::NotLoaded)?;
         let value = map.get(&index, 0).map_err(EbpfError::MapOperationError)?;
-        Ok(value)
+        Ok(effective_value(value, default))
     }
 
     fn set_at(&self, index: u32, value: u64) -> Result<(), Error> {
@@ -40,44 +46,48 @@ impl RateLimitConfig {
     }
 
     pub fn get_packet_rate(&self) -> Result<u64, Error> {
-        self.get_at(0)
+        self.get_at(CFG_PACKET_RATE, DEFAULT_PACKET_RATE)
     }
 
     pub fn get_syn_rate(&self) -> Result<u64, Error> {
-        self.get_at(1)
+        self.get_at(CFG_SYN_RATE, DEFAULT_SYN_RATE)
     }
 
     pub fn get_udp_rate(&self) -> Result<u64, Error> {
-        self.get_at(2)
+        self.get_at(CFG_UDP_RATE, DEFAULT_UDP_RATE)
     }
 
     pub fn get_dns_rate(&self) -> Result<u64, Error> {
-        self.get_at(3)
+        self.get_at(CFG_DNS_RATE, DEFAULT_DNS_RATE)
     }
 
     pub fn get_window_ns(&self) -> Result<u64, Error> {
-        self.get_at(4)
+        self.get_at(CFG_WINDOW_NS, DEFAULT_WINDOW_NS)
     }
 
     pub fn set_packet_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(0, rate)
+        self.set_at(CFG_PACKET_RATE, rate)
     }
 
     pub fn set_syn_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(1, rate)
+        self.set_at(CFG_SYN_RATE, rate)
     }
 
     pub fn set_udp_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(2, rate)
+        self.set_at(CFG_UDP_RATE, rate)
     }
 
     pub fn set_dns_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(3, rate)
+        self.set_at(CFG_DNS_RATE, rate)
     }
 
     pub fn set_window_ns(&self, ns: u64) -> Result<(), Error> {
-        self.set_at(4, ns)
+        self.set_at(CFG_WINDOW_NS, ns)
     }
+}
+
+fn effective_value(stored: u64, default: u64) -> u64 {
+    if stored == 0 { default } else { stored }
 }
 
 impl RateLimitPort for RateLimitConfig {
@@ -119,5 +129,20 @@ impl RateLimitPort for RateLimitConfig {
 
     fn set_window_ns(&self, ns: u64) -> Result<(), Error> {
         self.set_window_ns(ns)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unset_slot_reports_kernel_default() {
+        assert_eq!(effective_value(0, DEFAULT_PACKET_RATE), DEFAULT_PACKET_RATE);
+    }
+
+    #[test]
+    fn configured_slot_reports_stored_value() {
+        assert_eq!(effective_value(42, DEFAULT_PACKET_RATE), 42);
     }
 }

@@ -10,5 +10,6 @@ pub enum FallbackOutcome {
 pub enum ThreatHandleOutcome {
     PlaybooksExecuted { count: usize, errors: usize },
     Fallback { outcome: FallbackOutcome },
+    ConditionsNotMet,
     NoSourceIp,
 }

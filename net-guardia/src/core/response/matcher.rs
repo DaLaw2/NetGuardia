@@ -52,12 +52,11 @@ impl PlaybookMatcher {
         }
     }
 
-    pub fn find_matching_playbooks(&self, event: &ThreatDetectedEvent) -> Vec<Arc<Playbook>> {
+    pub fn triggered_playbooks(&self, event: &ThreatDetectedEvent) -> Vec<Arc<Playbook>> {
         self.playbooks
             .load()
             .iter()
             .filter(|pb| pb.matches_trigger(event))
-            .filter(|pb| self.evaluate_conditions(pb, event))
             .cloned()
             .collect()
     }

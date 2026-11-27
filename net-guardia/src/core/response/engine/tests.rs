@@ -12,6 +12,7 @@ use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::detection::attack_type::CanonicalAttackType;
 use crate::domain::response::condition::{ConditionType, PlaybookCondition};
+use crate::domain::response::outcome::{FallbackOutcome, ThreatHandleOutcome};
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
 use crate::interface::reporting::email_sender::{
     EmailSender as EmailSenderTrait, EmailSenderFactory as EmailSenderFactoryTrait,
@@ -24,6 +25,14 @@ use crate::interface::system::secret_store::SecretStorePort;
 impl SoarEngine {
     fn evaluate_conditions(&self, pb: &Playbook, event: &ThreatDetectedEvent) -> bool {
         self.matcher.evaluate_conditions(pb, event)
+    }
+
+    fn find_matching_playbooks(&self, event: &ThreatDetectedEvent) -> Vec<Arc<Playbook>> {
+        self.matcher
+            .triggered_playbooks(event)
+            .into_iter()
+            .filter(|pb| self.evaluate_conditions(pb, event))
+            .collect()
     }
 }
 
@@ -774,4 +783,51 @@ async fn frequency_condition_counts_events() {
     assert!(!engine.evaluate_conditions(&pb, &event));
     assert!(!engine.evaluate_conditions(&pb, &event));
     assert!(engine.evaluate_conditions(&pb, &event));
+}
+
+#[tokio::test]
+async fn triggered_playbook_with_unmet_conditions_skips_fallback() {
+    let mock = Arc::new(MockAccessControl::new());
+    let engine = test_engine(mock.clone()).await;
+    let pb = make_playbook(vec![PlaybookCondition {
+        condition_type: ConditionType::Frequency,
+        operator: ">=".to_string(),
+        value: "5".to_string(),
+        value2: Some("60".to_string()),
+    }]);
+    let pb = Playbook {
+        trigger_event: CanonicalAttackType::BruteForce,
+        ..pb
+    };
+    engine.matcher.playbooks.store(Arc::new(vec![Arc::new(pb)]));
+    let event = ThreatDetectedEvent {
+        attack_type: CanonicalAttackType::BruteForce.as_str().to_string(),
+        ..test_event(0.95, None, "1.2.3.4", false)
+    };
+
+    let outcome = engine.handle_threat_event(&event).await.expect("handle event");
+
+    assert_eq!(outcome, ThreatHandleOutcome::ConditionsNotMet);
+    assert!(
+        mock.blocked_ips.lock().is_empty(),
+        "unmet playbook conditions must not fall through to the fallback block"
+    );
+}
+
+#[tokio::test]
+async fn untriggered_event_uses_fallback() {
+    let mock = Arc::new(MockAccessControl::new());
+    let engine = test_engine(mock.clone()).await;
+    engine.matcher.playbooks.store(Arc::new(Vec::new()));
+    let event = test_event(0.95, None, "1.2.3.4", false);
+
+    let outcome = engine.handle_threat_event(&event).await.expect("handle event");
+
+    assert_eq!(
+        outcome,
+        ThreatHandleOutcome::Fallback {
+            outcome: FallbackOutcome::Blocked
+        }
+    );
+    assert_eq!(mock.blocked_ips.lock().as_slice(), &[event.source_ip]);
 }

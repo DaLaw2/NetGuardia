@@ -255,6 +255,22 @@ mod tests {
     }
 
     #[test]
+    fn raw_features_at_training_mean_do_not_drift() {
+        let baselines = FeatureBaselines {
+            names: vec!["flow_duration".to_string(), "fwd_bytes".to_string()],
+            means: vec![1_775_639.8, 673.4],
+            stds: vec![12_196_313.2, 1_969.9],
+        };
+        let mut detector = DriftDetector::new(Some(baselines), Duration::from_secs(3600), 10_000);
+        detector.update(vec![1_775_639.8, 673.4]);
+        assert!(detector.check_drift().is_none());
+
+        detector.update(vec![1_775_639.8, 673.4 + 10.0 * 1_969.9]);
+        let report = detector.check_drift().expect("shifted raw mean must drift");
+        assert_eq!(report.drifted_features, vec!["fwd_bytes".to_string()]);
+    }
+
+    #[test]
     fn no_baselines_means_no_drift() {
         let mut detector = DriftDetector::new(None, Duration::from_secs(3600), 10_000);
         detector.update(vec![100.0, 200.0]);

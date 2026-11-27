@@ -28,7 +28,6 @@ const DNS_PORT: u16 = 53;
 const HTTPS_PORT: u16 = 443;
 const NTP_PORT: u16 = 123;
 const NTP_MAX_AVG_PACKET_BYTES: u64 = 90;
-const ALERT_THRESHOLD_MULTIPLIER: f32 = 1.2;
 
 pub struct EngineConfig {
     pub max_flows: usize,
@@ -230,13 +229,7 @@ impl Engine {
         let config = &self.inference_pipeline.config;
         for flow in batch {
             let features = FlowFeatures::extract_from_stats(&flow.feature_stats, &config.ae_feature_names);
-            let normalized: Vec<f64> = features
-                .features
-                .iter()
-                .zip(config.ae_scaler_mean.iter().zip(config.ae_scaler_std.iter()))
-                .map(|(&val, (&mean, &std))| if std.abs() > 1e-12 { (val - mean) / std } else { 0.0 })
-                .collect();
-            self.drift_detector.update(normalized);
+            self.drift_detector.update(features.features);
         }
     }
 
@@ -270,13 +263,9 @@ impl Engine {
                     .attack_type
                     .and_then(|attack_type| self.inference_pipeline.confirmations_for_attack_type(attack_type))
                     .unwrap_or(self.default_confirmations);
-                let should_alert = self.aggregator.should_alert(
-                    &result.flow_key_raw,
-                    result.confidence,
-                    result.alert_threshold,
-                    required_confirmations,
-                    ALERT_THRESHOLD_MULTIPLIER,
-                );
+                let should_alert = self
+                    .aggregator
+                    .should_alert(&result.flow_key_raw, required_confirmations);
 
                 if should_alert {
                     log!(MLLog::ThreatDetected(
