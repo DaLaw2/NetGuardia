@@ -11,8 +11,8 @@ use aya_ebpf::programs::XdpContext;
 use aya_log_ebpf::info;
 use net_guardia_abi::define::drop_reason::*;
 use net_guardia_abi::define::pipeline::*;
+use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use net_guardia_abi::ebpf::parsing;
-use net_guardia_abi::ebpf::symmetric_hash::symmetric_queue_id;
 use net_guardia_abi::model::drop_event::DropEvent;
 use net_guardia_abi::model::ip_address::IpVersion;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
@@ -26,9 +26,7 @@ static NEXT_STAGE: Array<u32> = Array::with_max_entries(MAX_STAGES, 0);
 #[map]
 static PARSED_PACKET: PerCpuArray<ParsedPacket> = PerCpuArray::with_max_entries(1, 0);
 #[map]
-static INGRESS_XSKS_MAP: XskMap = XskMap::pinned(64, 0);
-#[map]
-static NUM_QUEUES: Array<u32> = Array::with_max_entries(1, 0);
+static INGRESS_XSKS_MAP: XskMap = XskMap::pinned(MAX_XSK_QUEUES, 0);
 #[map]
 static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
@@ -207,18 +205,10 @@ unsafe fn try_protocol_filter(ctx: &XdpContext) -> Result<u32, ()> {
     }
 }
 
-#[inline(always)]
-unsafe fn compute_symmetric_queue_id() -> Option<u32> {
-    unsafe {
-        let pkt = &*PARSED_PACKET.get_ptr(0)?;
-        let num_q = *NUM_QUEUES.get(0)?;
-        symmetric_queue_id(pkt, num_q)
-    }
-}
-
 #[xdp]
 pub fn transmission(ctx: XdpContext) -> u32 {
-    let queue_id = unsafe { compute_symmetric_queue_id().unwrap_or((*ctx.ctx).rx_queue_index) };
+    // An XSK socket only accepts frames from the hardware queue it is bound to.
+    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match INGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
         Err(_) => xdp_action::XDP_PASS,

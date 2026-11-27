@@ -166,7 +166,6 @@ impl InferenceRuntime {
             engine_config,
             FlowTracking {
                 limits: flow_limits,
-                queue_count: config.ebpf.combined_queue_count,
                 connection_feed,
             },
             traffic_logger,

@@ -24,7 +24,7 @@ use crate::common::error::Error;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
-use crate::interface::data_plane::packet_sink::PacketSinkFactory;
+use crate::interface::data_plane::packet_sink::PacketSink;
 
 pub struct EbpfServices {
     pub xsk_manager: Arc<XskManager>,
@@ -82,11 +82,11 @@ impl EbpfServices {
         }
     }
 
-    pub async fn run(self: Arc<Self>, sink_factory: Arc<dyn PacketSinkFactory>) -> Result<(), Error> {
+    pub async fn run(self: Arc<Self>, packet_sink: Arc<dyn PacketSink>) -> Result<(), Error> {
         let xsk_manager = self.xsk_manager.clone();
         let dns = self.dns_query_filter.clone();
         xsk_manager.run(
-            Some(sink_factory),
+            Some(packet_sink),
             Some(dns),
             Some(self.drop_monitor.clone()),
             &self.shutdowns,

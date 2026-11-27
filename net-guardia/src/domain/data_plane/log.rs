@@ -6,8 +6,8 @@ loggable! {
         #[error("Attach XDP program success")]
         AttachProgramSuccess => tracing::Level::INFO,
 
-        #[error("Queue pair {queue_id} started successfully")]
-        QueuePairStarted { queue_id: u32 } => tracing::Level::INFO,
+        #[error("AF_XDP socket on {ifname} queue {queue_id} started")]
+        XskQueueStarted { ifname: String, queue_id: u32 } => tracing::Level::INFO,
 
         #[error("XSK thread shutting down")]
         XSKShutdown => tracing::Level::INFO,

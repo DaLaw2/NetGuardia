@@ -35,6 +35,13 @@ traceable! {
         #[error("Failed to configure AF_XDP")]
         AfXdpSetFailed => tracing::Level::ERROR,
 
+        #[error("Failed to read the RX queue count of {ifname}")]
+        QueueCountUnavailable { ifname: String } => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("{ifname} exposes {count} RX queues; at most {max} are supported")]
+        TooManyQueues { ifname: String, count: u32, max: u32 } => tracing::Level::ERROR,
+
         #[no_source]
         #[error("Failed to remove limit on locked memory, ret is: {ret}")]
         MemoryLimitUnlockFailed { ret: i32 } => tracing::Level::ERROR,

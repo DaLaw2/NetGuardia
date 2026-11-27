@@ -1,7 +1,9 @@
 use std::ffi::CString;
+use std::fs;
 use std::io::{ErrorKind, Write};
 use std::num::NonZero;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,6 +15,7 @@ use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
 use crossbeam::queue::SegQueue;
 use macros::log;
 use net_guardia_abi::define::drop_reason::DROP_REASON_DNS_BLACKLIST;
+use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use parking_lot::Mutex;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use xsk_rs::config::{BindFlags, FrameSize, Interface, LibxdpFlags, QueueSize, SocketConfig, UmemConfig};
@@ -28,7 +31,7 @@ use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
-use crate::interface::data_plane::packet_sink::{PacketSink, PacketSinkFactory};
+use crate::interface::data_plane::packet_sink::PacketSink;
 
 struct BufferPool {
     buffers: Vec<Vec<u8>>,
@@ -95,9 +98,14 @@ impl XskManager {
         }
     }
 
+    /// Binds one AF_XDP socket to every RX queue of both NICs. XDP redirects each frame to the
+    /// socket of the queue it arrived on (the kernel drops frames redirected to a socket bound to
+    /// any other queue), and a socket forwards to the opposite NIC's socket with the same index,
+    /// wrapping when the two NICs expose different queue counts. All sockets feed one shared
+    /// flow table, so a flow whose directions land on different queues is still tracked whole.
     pub fn run(
         &self,
-        sinks: Option<Arc<dyn PacketSinkFactory>>,
+        sink: Option<Arc<dyn PacketSink>>,
         dns_filter: Option<Arc<dyn DnsQueryFilter>>,
         drop_monitor: Option<Arc<DropMonitor>>,
         shutdowns: &SegQueue<oneshot::Sender<()>>,
@@ -107,15 +115,15 @@ impl XskManager {
         }
 
         let network = self.app_config.load().ebpf.clone();
-        let combined_queue_count = network.combined_queue_count;
+        let ingress_queues = rx_queue_count(&network.ingress_ifname)?;
+        let egress_queues = rx_queue_count(&network.egress_ifname)?;
 
-        for queue_id in 0..combined_queue_count {
-            let (ingress_to_egress_tx, ingress_to_egress_rx) = bounded(network.channel_size);
-            let (egress_to_ingress_tx, egress_to_ingress_rx) = bounded(network.channel_size);
+        // Channel k carries the frames socket k of that NIC transmits.
+        let ingress_tx: Vec<_> = (0..ingress_queues).map(|_| bounded(network.channel_size)).collect();
+        let egress_tx: Vec<_> = (0..egress_queues).map(|_| bounded(network.channel_size)).collect();
 
-            let sink = sinks.as_ref().and_then(|f| f.sink_for_queue(queue_id));
-
-            let ingress_xsk = XskPair::new(
+        for queue_id in 0..ingress_queues {
+            let pair = XskPair::new(
                 network.clone(),
                 queue_id,
                 &network.ingress_ifname,
@@ -124,46 +132,56 @@ impl XskManager {
                 dns_filter.clone(),
                 drop_monitor.clone(),
             )?;
+            self.register(&self.ingress_xsk_map, queue_id, &pair)?;
+            let forward_to = egress_tx[(queue_id % egress_queues) as usize].0.clone();
+            shutdowns.push(pair.run(forward_to, ingress_tx[queue_id as usize].1.clone())?);
+            log!(EbpfLog::XskQueueStarted(network.ingress_ifname.clone(), queue_id));
+        }
 
-            let egress_xsk = XskPair::new(
+        for queue_id in 0..egress_queues {
+            let pair = XskPair::new(
                 network.clone(),
                 queue_id,
                 &network.egress_ifname,
                 Direction::Egress,
-                sink,
+                sink.clone(),
                 None,
                 drop_monitor.clone(),
             )?;
-
-            let mut ingress_guard = self.ingress_xsk_map.lock();
-            let mut egress_guard = self.egress_xsk_map.lock();
-            let ingress_xsk_map = ingress_guard.as_mut().ok_or(EbpfError::NotLoaded)?;
-            let egress_xsk_map = egress_guard.as_mut().ok_or(EbpfError::NotLoaded)?;
-
-            let ingress_fd = ingress_xsk.rx.fd().as_raw_fd();
-            ingress_xsk_map
-                .set(queue_id, ingress_fd, 0)
-                .map_err(EbpfError::AfXdpSetFailed)?;
-
-            let egress_fd = egress_xsk.rx.fd().as_raw_fd();
-            egress_xsk_map
-                .set(queue_id, egress_fd, 0)
-                .map_err(EbpfError::AfXdpSetFailed)?;
-
-            drop(ingress_guard);
-            drop(egress_guard);
-
-            let ingress_shutdown = ingress_xsk.run(ingress_to_egress_tx, egress_to_ingress_rx)?;
-            shutdowns.push(ingress_shutdown);
-
-            let egress_shutdown = egress_xsk.run(egress_to_ingress_tx, ingress_to_egress_rx)?;
-            shutdowns.push(egress_shutdown);
-
-            log!(EbpfLog::QueuePairStarted(queue_id));
+            self.register(&self.egress_xsk_map, queue_id, &pair)?;
+            let forward_to = ingress_tx[(queue_id % ingress_queues) as usize].0.clone();
+            shutdowns.push(pair.run(forward_to, egress_tx[queue_id as usize].1.clone())?);
+            log!(EbpfLog::XskQueueStarted(network.egress_ifname.clone(), queue_id));
         }
 
         Ok(())
     }
+
+    fn register(&self, map: &Mutex<Option<XskMap<MapData>>>, queue_id: u32, pair: &XskPair) -> Result<(), Error> {
+        let mut guard = map.lock();
+        let xsk_map = guard.as_mut().ok_or(EbpfError::NotLoaded)?;
+        xsk_map
+            .set(queue_id, pair.rx.fd().as_raw_fd(), 0)
+            .map_err(EbpfError::AfXdpSetFailed)?;
+        Ok(())
+    }
+}
+
+/// Number of RX queues the kernel exposes for `ifname` (combined channels on most NICs).
+fn rx_queue_count(ifname: &str) -> Result<u32, Error> {
+    let dir = Path::new("/sys/class/net").join(ifname).join("queues");
+    let entries = fs::read_dir(&dir).map_err(|e| EbpfError::QueueCountUnavailable(ifname.to_string(), e))?;
+    let count = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("rx-"))
+        .count() as u32;
+    if count == 0 {
+        Err(EbpfError::QueueCountUnavailable(ifname.to_string(), "no rx queues"))?;
+    }
+    if count > MAX_XSK_QUEUES {
+        Err(EbpfError::TooManyQueues(ifname.to_string(), count, MAX_XSK_QUEUES))?;
+    }
+    Ok(count)
 }
 
 pub struct XskPair {
