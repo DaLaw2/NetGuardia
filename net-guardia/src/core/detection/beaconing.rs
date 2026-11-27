@@ -4,19 +4,21 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use macros::log;
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::interval;
 
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{DetectionEvent, DetectionSource};
 use crate::domain::detection::attack_type::CanonicalAttackType;
-use crate::domain::detection::flow_observation::FlowObservation;
+use crate::domain::detection::connection_start::ConnectionStart;
 use crate::domain::detection::log::DetectionLog;
 
+/// Flags (src, dst, protocol, dst_port) pairs whose new connections start at regular intervals.
+/// Fed by every new flow on the packet path, not by ML alerts, so it finds C2 the model misses
+/// and does not mistake per-tick ML re-alerts of one long flow for periodicity.
 pub struct BeaconingDetector {
     state: BeaconingState,
-    alert_rx: broadcast::Receiver<FlowObservation>,
+    connection_rx: mpsc::Receiver<ConnectionStart>,
     detection_tx: mpsc::Sender<DetectionEvent>,
     analysis_interval_secs: u64,
 }
@@ -24,7 +26,7 @@ pub struct BeaconingDetector {
 impl BeaconingDetector {
     pub fn new(
         app_config: &Arc<ArcSwap<AppConfig>>,
-        alert_rx: broadcast::Receiver<FlowObservation>,
+        connection_rx: mpsc::Receiver<ConnectionStart>,
         detection_tx: mpsc::Sender<DetectionEvent>,
     ) -> Self {
         let cfg = app_config.load();
@@ -38,7 +40,7 @@ impl BeaconingDetector {
                 beaconing.expiry_secs,
                 beaconing.alert_cooldown_secs,
             ),
-            alert_rx,
+            connection_rx,
             detection_tx,
             analysis_interval_secs: beaconing.analysis_interval_secs,
         }
@@ -49,11 +51,10 @@ impl BeaconingDetector {
         let mut analysis_interval = interval(Duration::from_secs(self.analysis_interval_secs));
         loop {
             tokio::select! {
-                result = self.alert_rx.recv() => {
-                    match result {
-                        Ok(alert) => self.state.record_flow(&alert),
-                        Err(RecvError::Lagged(_)) => continue,
-                        Err(RecvError::Closed) => break,
+                connection = self.connection_rx.recv() => {
+                    match connection {
+                        Some(connection) => self.state.record_connection(&connection),
+                        None => break,
                     }
                 }
                 _ = analysis_interval.tick() => {
@@ -76,7 +77,9 @@ struct BeaconingKey {
 }
 
 struct CachedFlow {
-    timestamps: Vec<Instant>,
+    /// Connection start times in microseconds, kept sorted.
+    start_times_us: Vec<u64>,
+    last_seen: Instant,
     last_alerted: Option<Instant>,
 }
 
@@ -110,25 +113,29 @@ impl BeaconingState {
         }
     }
 
-    pub fn record_flow(&self, alert: &FlowObservation) {
+    pub fn record_connection(&self, connection: &ConnectionStart) {
+        let flow_key = &connection.flow_key;
         let key = BeaconingKey {
-            src_ip: alert.src_ip.clone(),
-            dst_ip: alert.dst_ip.clone(),
-            protocol: alert.protocol,
-            dst_port: alert.dst_port,
+            src_ip: flow_key.src_ip_string(),
+            dst_ip: flow_key.dst_ip_string(),
+            protocol: flow_key.protocol,
+            dst_port: flow_key.dst_port,
         };
         let now = Instant::now();
 
         let mut entry = self.flow_cache.entry(key).or_insert_with(|| CachedFlow {
-            timestamps: Vec::new(),
+            start_times_us: Vec::new(),
+            last_seen: now,
             last_alerted: None,
         });
 
-        entry.timestamps.push(now);
+        let position = entry.start_times_us.partition_point(|&t| t <= connection.start_time_us);
+        entry.start_times_us.insert(position, connection.start_time_us);
+        entry.last_seen = now;
 
-        if entry.timestamps.len() > self.max_timestamps_per_flow {
-            let excess = entry.timestamps.len() - self.max_timestamps_per_flow;
-            entry.timestamps.drain(..excess);
+        if entry.start_times_us.len() > self.max_timestamps_per_flow {
+            let excess = entry.start_times_us.len() - self.max_timestamps_per_flow;
+            entry.start_times_us.drain(..excess);
         }
     }
 
@@ -139,7 +146,7 @@ impl BeaconingState {
         let mut candidates: Vec<(BeaconingKey, f64, usize)> = Vec::new();
         for entry in self.flow_cache.iter() {
             let flow = entry.value();
-            if flow.timestamps.len() < self.min_observations {
+            if flow.start_times_us.len() < self.min_observations {
                 continue;
             }
             if let Some(last) = flow.last_alerted
@@ -147,9 +154,9 @@ impl BeaconingState {
             {
                 continue;
             }
-            let cv = compute_cv(&flow.timestamps);
+            let cv = compute_cv(&flow.start_times_us);
             if cv < self.cv_threshold {
-                candidates.push((entry.key().clone(), cv, flow.timestamps.len()));
+                candidates.push((entry.key().clone(), cv, flow.start_times_us.len()));
             }
         }
 
@@ -189,11 +196,8 @@ impl BeaconingState {
         let now = Instant::now();
         let expiry = Duration::from_secs(self.expiry_secs);
 
-        self.flow_cache.retain(|_, flow| {
-            flow.timestamps
-                .last()
-                .is_some_and(|last| now.duration_since(*last) < expiry)
-        });
+        self.flow_cache
+            .retain(|_, flow| now.duration_since(flow.last_seen) < expiry);
 
         if self.flow_cache.len() > self.max_cache_entries {
             let excess = self.flow_cache.len() - self.max_cache_entries;
@@ -206,16 +210,16 @@ impl BeaconingState {
     }
 }
 
-pub fn compute_cv(timestamps: &[Instant]) -> f64 {
-    if timestamps.len() < 2 {
+pub fn compute_cv(timestamps_us: &[u64]) -> f64 {
+    if timestamps_us.len() < 2 {
         return f64::MAX;
     }
 
     let mut sum = 0.0;
     let mut sum_sq = 0.0;
     let mut count = 0;
-    for window in timestamps.windows(2) {
-        let interval = window[1].duration_since(window[0]).as_secs_f64();
+    for window in timestamps_us.windows(2) {
+        let interval = window[1].saturating_sub(window[0]) as f64 / 1_000_000.0;
         sum += interval;
         sum_sq += interval * interval;
         count += 1;
@@ -235,12 +239,16 @@ pub fn compute_cv(timestamps: &[Instant]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use crate::core::detection::beaconing::{BeaconingState, CachedFlow, compute_cv};
     use crate::domain::common::event::DetectionSource;
+    use crate::domain::data_plane::ip_version::IpVersion;
     use crate::domain::detection::attack_type::CanonicalAttackType;
-    use crate::domain::detection::flow_observation::FlowObservation;
+    use crate::domain::detection::connection_start::ConnectionStart;
+    use crate::domain::detection::ml_detection::FlowKey;
+
+    const SEC_US: u64 = 1_000_000;
 
     fn test_key(protocol: u8, dst_port: u16) -> super::BeaconingKey {
         super::BeaconingKey {
@@ -251,63 +259,68 @@ mod tests {
         }
     }
 
+    fn cached(start_times_us: Vec<u64>) -> CachedFlow {
+        CachedFlow {
+            start_times_us,
+            last_seen: Instant::now(),
+            last_alerted: None,
+        }
+    }
+
+    fn connection(src_port: u16, start_time_us: u64) -> ConnectionStart {
+        let mut src_ip = [0u8; 16];
+        src_ip[..4].copy_from_slice(&[10, 0, 0, 1]);
+        let mut dst_ip = [0u8; 16];
+        dst_ip[..4].copy_from_slice(&[1, 2, 3, 4]);
+        ConnectionStart {
+            flow_key: FlowKey {
+                src_ip,
+                dst_ip,
+                src_port,
+                dst_port: 443,
+                protocol: 6,
+                ip_version: IpVersion::V4,
+            },
+            start_time_us,
+        }
+    }
+
     #[test]
     fn cv_perfectly_periodic() {
-        let base = Instant::now();
-        let timestamps: Vec<Instant> = (0..10).map(|i| base + Duration::from_secs(i * 60)).collect();
+        let timestamps: Vec<u64> = (0..10).map(|i| i * 60 * SEC_US).collect();
         let cv = compute_cv(&timestamps);
         assert!(cv < 0.01, "Perfectly periodic CV should be ~0, got {cv}");
     }
 
     #[test]
     fn cv_random_high() {
-        let base = Instant::now();
-        let timestamps = vec![
-            base,
-            base + Duration::from_secs(1),
-            base + Duration::from_secs(100),
-            base + Duration::from_secs(101),
-            base + Duration::from_secs(500),
-            base + Duration::from_secs(501),
-        ];
+        let timestamps: Vec<u64> = [0, 1, 100, 101, 500, 501].iter().map(|s| s * SEC_US).collect();
         let cv = compute_cv(&timestamps);
         assert!(cv > 0.5, "Random intervals CV should be high, got {cv}");
     }
 
     #[test]
     fn cv_with_slight_jitter() {
-        let base = Instant::now();
-        let timestamps = vec![
-            base,
-            base + Duration::from_millis(60_000),
-            base + Duration::from_millis(121_000),
-            base + Duration::from_millis(179_000),
-            base + Duration::from_millis(240_000),
-            base + Duration::from_millis(299_000),
-        ];
+        let timestamps: Vec<u64> = [0, 60_000, 121_000, 179_000, 240_000, 299_000]
+            .iter()
+            .map(|ms| ms * 1_000)
+            .collect();
         let cv = compute_cv(&timestamps);
         assert!(cv < 0.3, "Slight jitter CV should be < 0.3, got {cv}");
     }
 
     #[test]
     fn cv_insufficient_data() {
-        let base = Instant::now();
-        assert_eq!(compute_cv(&[base]), f64::MAX);
+        assert_eq!(compute_cv(&[0]), f64::MAX);
         assert_eq!(compute_cv(&[]), f64::MAX);
     }
 
     #[test]
     fn beaconing_state_detects_periodic_flows() {
         let state = BeaconingState::new(5, 0.3, 50_000, 100, 3600, 120);
-        let base = Instant::now();
-        let key = test_key(6, 443);
-        state.flow_cache.insert(
-            key,
-            CachedFlow {
-                timestamps: (0..10).map(|i| base + Duration::from_secs(i * 60)).collect(),
-                last_alerted: None,
-            },
-        );
+        state
+            .flow_cache
+            .insert(test_key(6, 443), cached((0..10).map(|i| i * 60 * SEC_US).collect()));
         let events = state.analyze();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].source, DetectionSource::Beaconing);
@@ -316,43 +329,55 @@ mod tests {
     }
 
     #[test]
-    fn record_flow_respects_configured_timestamp_cap() {
-        let state = BeaconingState::new(1, 0.3, 50_000, 3, 3600, 120);
-        let alert = FlowObservation {
-            src_ip: "10.0.0.1".to_string(),
-            dst_ip: "1.2.3.4".to_string(),
-            dst_port: 443,
-            protocol: 6,
-            packet_count: 10,
-            flow_duration_us: 1000,
-        };
-
-        for _ in 0..5 {
-            state.record_flow(&alert);
+    fn periodic_new_connections_are_detected_from_their_start_times() {
+        let state = BeaconingState::new(5, 0.3, 50_000, 100, 3600, 120);
+        for i in 0..6u64 {
+            state.record_connection(&connection(40_000 + i as u16, i * 30 * SEC_US));
         }
 
-        let key = test_key(6, 443);
-        assert_eq!(state.flow_cache.get(&key).unwrap().timestamps.len(), 3);
+        let events = state.analyze();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source_ip, "10.0.0.1");
+        assert_eq!(events[0].dest_ip, "1.2.3.4");
+    }
+
+    #[test]
+    fn out_of_order_connections_are_kept_sorted() {
+        let state = BeaconingState::new(1, 0.3, 50_000, 100, 3600, 120);
+        for start in [3, 1, 2] {
+            state.record_connection(&connection(40_000, start * SEC_US));
+        }
+
+        let flow = state.flow_cache.get(&test_key(6, 443)).expect("tracked");
+        assert_eq!(flow.start_times_us, vec![SEC_US, 2 * SEC_US, 3 * SEC_US]);
+    }
+
+    #[test]
+    fn record_connection_respects_configured_timestamp_cap() {
+        let state = BeaconingState::new(1, 0.3, 50_000, 3, 3600, 120);
+        for i in 0..5u64 {
+            state.record_connection(&connection(40_000, i * SEC_US));
+        }
+
+        assert_eq!(
+            state
+                .flow_cache
+                .get(&test_key(6, 443))
+                .expect("tracked")
+                .start_times_us
+                .len(),
+            3
+        );
     }
 
     #[test]
     fn beaconing_state_keeps_protocols_separate_and_emits_observed_protocol() {
         let state = BeaconingState::new(3, 0.3, 50_000, 100, 3600, 120);
-        let base = Instant::now();
-        state.flow_cache.insert(
-            test_key(17, 53),
-            CachedFlow {
-                timestamps: (0..3).map(|i| base + Duration::from_secs(i * 60)).collect(),
-                last_alerted: None,
-            },
-        );
-        state.flow_cache.insert(
-            test_key(6, 53),
-            CachedFlow {
-                timestamps: vec![base],
-                last_alerted: None,
-            },
-        );
+        state
+            .flow_cache
+            .insert(test_key(17, 53), cached((0..3).map(|i| i * 60 * SEC_US).collect()));
+        state.flow_cache.insert(test_key(6, 53), cached(vec![0]));
 
         let events = state.analyze();
 

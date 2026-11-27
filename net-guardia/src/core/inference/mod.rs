@@ -1,5 +1,6 @@
 pub mod aggregator;
 pub mod alert;
+pub mod connection_feed;
 pub mod drift_detector;
 pub mod engine;
 pub mod flow_tracker;

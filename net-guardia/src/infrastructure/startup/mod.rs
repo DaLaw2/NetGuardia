@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU8;
 use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::maps::{MapData, ProgramArray};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::adapter::ebpf::EbpfServices;
 use crate::adapter::http::session::SessionCookieService;
@@ -37,6 +37,7 @@ use crate::core::response::scheduler::TtlScheduler;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{AuditEvent, DriftDetectedEvent, ThreatDetectedEvent};
 use crate::domain::common::system::health::EbpfHealth;
+use crate::domain::detection::connection_start::ConnectionStart;
 use crate::infrastructure::health::SystemHealth;
 use crate::infrastructure::log_buffer::LogBuffer;
 use crate::infrastructure::logger::Logger;
@@ -121,6 +122,7 @@ pub struct DetectionRuntime {
     pub flow_statistics: Arc<FlowStatistics>,
     pub drift_detector: DriftDetectorHandle,
     pub drift_detector_runner: Option<DriftDetectorRunner>,
+    pub connection_start_rx: Option<mpsc::Receiver<ConnectionStart>>,
     pub promote_gate: Arc<PromoteGate>,
     pub model_promotion_deps: Arc<ModelPromotionDeps>,
 }

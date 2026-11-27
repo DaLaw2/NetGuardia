@@ -206,10 +206,12 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
         correlation_engine.run().await;
     });
 
-    let beaconing_detector = BeaconingDetector::new(&app_config, flow_observation_tx.subscribe(), detection_tx.clone());
-    system.lifecycle.spawn("beaconing_detector", async move {
-        beaconing_detector.run().await;
-    });
+    if let Some(connection_start_rx) = system.runtime_mut()?.detection.connection_start_rx.take() {
+        let beaconing_detector = BeaconingDetector::new(&app_config, connection_start_rx, detection_tx.clone());
+        system.lifecycle.spawn("beaconing_detector", async move {
+            beaconing_detector.run().await;
+        });
+    }
 
     let suricata_detection_tx = detection_tx.clone();
 

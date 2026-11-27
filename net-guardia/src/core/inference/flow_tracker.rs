@@ -4,8 +4,10 @@ use moka::sync::Cache;
 use net_guardia_abi::define::tcp_flags::*;
 use parking_lot::Mutex;
 
+use crate::core::inference::connection_feed::ConnectionFeed;
 use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::user_packet::UserPacket;
+use crate::domain::detection::connection_start::ConnectionStart;
 use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
 use crate::domain::detection::ml_detection::FlowKey;
 
@@ -35,14 +37,16 @@ impl ClaimCandidate {
 pub struct FlowTracker {
     active: Cache<FlowKey, FlowEntry>,
     limits: FlowLimits,
+    connection_feed: Option<Arc<ConnectionFeed>>,
 }
 
 impl FlowTracker {
-    pub fn new(max_flows: usize, limits: FlowLimits) -> Self {
+    pub fn new(max_flows: usize, limits: FlowLimits, connection_feed: Option<Arc<ConnectionFeed>>) -> Self {
         let cap = max_flows.max(1) as u64;
         Self {
             active: Cache::builder().max_capacity(cap).build(),
             limits,
+            connection_feed,
         }
     }
 
@@ -93,13 +97,21 @@ impl FlowTracker {
         };
 
         let key_for_init = actual_key;
+        let mut created = false;
         let entry = self.active.get_with(actual_key, || {
+            created = true;
             Arc::new(Mutex::new(TrackedFlow {
                 data: FlowData::new(key_for_init, &packet, initiator_direction),
                 last_inferred_us: 0,
             }))
         });
         entry.lock().data.add_packet(&packet, &self.limits);
+        if created && let Some(feed) = &self.connection_feed {
+            feed.publish(ConnectionStart {
+                flow_key: actual_key,
+                start_time_us: packet.timestamp_us,
+            });
+        }
     }
 
     pub fn get_flow_stats<T>(&self, convert: impl Fn(&FlowData) -> T) -> Vec<T> {
@@ -240,7 +252,7 @@ mod tests {
 
     #[test]
     fn claimed_flows_yield_priority_to_unserved_flows() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         let mut other = make_packet(1_000_000, TCP_SYN);
         other.src_port = 23456;
         tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
@@ -263,7 +275,7 @@ mod tests {
 
     #[test]
     fn ineligible_flows_are_not_claimed() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
 
         assert!(tracker.uninferred_candidates(|_| false).is_empty());
@@ -277,7 +289,7 @@ mod tests {
 
     #[test]
     fn reverse_packet_updates_existing_flow_backward_side() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         let first = make_packet(1_000_000, TCP_SYN);
         let mut reply = make_packet(1_001_000, TCP_ACK);
         (reply.src_ip, reply.dst_ip) = (reply.dst_ip, reply.src_ip);
@@ -302,7 +314,7 @@ mod tests {
 
     #[test]
     fn uninferred_snapshots_do_not_drain_packet_history() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
 
         tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
         tracker.process_packet(make_packet(1_001_000, TCP_ACK), false);
@@ -320,7 +332,7 @@ mod tests {
 
     #[test]
     fn cleanup_removes_idle_flows() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         let base_ts = 1_000_000_000u64;
 
         let pkt = make_packet(base_ts, 0x02);
@@ -335,7 +347,7 @@ mod tests {
 
     #[test]
     fn cleanup_keeps_active_flows() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         let base_ts = 1_000_000_000u64;
 
         let pkt = make_packet(base_ts, 0x02);
@@ -349,7 +361,7 @@ mod tests {
 
     #[test]
     fn cleanup_removes_terminated_flows_after_short_idle() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         let base_ts = 1_000_000_000u64;
 
         let pkt1 = make_packet(base_ts, 0x02);
@@ -366,7 +378,7 @@ mod tests {
 
     #[test]
     fn cleanup_keeps_recently_terminated_flows() {
-        let tracker = FlowTracker::new(10000, test_limits());
+        let tracker = FlowTracker::new(10000, test_limits(), None);
         let base_ts = 1_000_000_000u64;
 
         let pkt1 = make_packet(base_ts, 0x02);

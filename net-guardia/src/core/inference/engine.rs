@@ -11,6 +11,7 @@ use super::alert::MLAlert;
 use super::drift_detector::DriftDetectorHandle;
 use super::runner::Inference;
 use crate::core::inference::aggregator::AttackAggregator;
+use crate::core::inference::connection_feed::ConnectionFeed;
 use crate::core::inference::flow_tracker::ClaimCandidate;
 use crate::core::inference::flow_tracker::FlowTracker;
 use crate::domain::common::config::constants::KNOWN_C2_PORTS;
@@ -52,6 +53,14 @@ pub struct Engine {
     batch_size: usize,
     inference_interval_secs: u64,
     flow_trace_sink: Option<Arc<dyn FlowTraceSink>>,
+    connection_feed: Arc<ConnectionFeed>,
+}
+
+/// How packets are tracked into flows before inference.
+pub struct FlowTracking {
+    pub limits: FlowLimits,
+    pub queue_count: u32,
+    pub connection_feed: Arc<ConnectionFeed>,
 }
 
 impl Engine {
@@ -60,10 +69,14 @@ impl Engine {
         ml_alert: Arc<MLAlert>,
         drift_detector: DriftDetectorHandle,
         engine_config: EngineConfig,
-        flow_limits: FlowLimits,
+        flow_tracking: FlowTracking,
         flow_trace_sink: Option<Arc<dyn FlowTraceSink>>,
-        num_threads: u32,
     ) -> Self {
+        let FlowTracking {
+            limits: flow_limits,
+            queue_count: num_threads,
+            connection_feed,
+        } = flow_tracking;
         let interval_secs = engine_config.inference_interval_secs.max(1);
         let ticks_per_window = engine_config.aggregator_window_secs / interval_secs;
         let default_confirmations =
@@ -72,7 +85,13 @@ impl Engine {
 
         let max_flows_per_thread = engine_config.max_flows / (num_threads as usize).max(1);
         let trackers: Vec<Arc<FlowTracker>> = (0..num_threads)
-            .map(|_| Arc::new(FlowTracker::new(max_flows_per_thread, flow_limits)))
+            .map(|_| {
+                Arc::new(FlowTracker::new(
+                    max_flows_per_thread,
+                    flow_limits,
+                    Some(connection_feed.clone()),
+                ))
+            })
             .collect();
 
         Self {
@@ -87,6 +106,7 @@ impl Engine {
             batch_size: engine_config.batch_size,
             inference_interval_secs: engine_config.inference_interval_secs,
             flow_trace_sink,
+            connection_feed,
         }
     }
 
@@ -181,6 +201,10 @@ impl Engine {
 
         for tracker in &self.trackers {
             tracker.cleanup_stale_flows(now_us);
+        }
+        let dropped_connections = self.connection_feed.take_dropped();
+        if dropped_connections > 0 {
+            log!(MLLog::ConnectionFeedDropped(dropped_connections));
         }
 
         let mut candidates = Vec::new();

@@ -15,9 +15,10 @@ use crate::common::error::Error;
 use crate::common::error::io::IOError;
 use crate::core::detection::metrics::FusionMetrics;
 use crate::core::inference::alert::MLAlert;
+use crate::core::inference::connection_feed::ConnectionFeed;
 use crate::core::inference::drift_detector::DriftDetectorHandle;
-use crate::core::inference::engine::Engine;
 use crate::core::inference::engine::EngineConfig;
+use crate::core::inference::engine::{Engine, FlowTracking};
 use crate::core::inference::model_adapter::ModelSourceState;
 use crate::core::inference::model_loader::build_adapter;
 use crate::core::inference::runner::Inference;
@@ -52,6 +53,7 @@ impl InferenceRuntime {
         ml_manifest: Option<ModelManifest>,
         drift_detector: DriftDetectorHandle,
         audit_tx: broadcast::Sender<AuditEvent>,
+        connection_feed: Arc<ConnectionFeed>,
     ) -> Result<Self, Error> {
         let config = app_config.load();
         let batch_size = config.ml.inference.inference_batch_size;
@@ -162,9 +164,12 @@ impl InferenceRuntime {
             ml_alert.clone(),
             drift_detector,
             engine_config,
-            flow_limits,
+            FlowTracking {
+                limits: flow_limits,
+                queue_count: config.ebpf.combined_queue_count,
+                connection_feed,
+            },
             traffic_logger,
-            config.ebpf.combined_queue_count,
         ));
 
         let fusion_metrics = Arc::new(FusionMetrics::new());

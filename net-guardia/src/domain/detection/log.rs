@@ -3,6 +3,9 @@ use tracing;
 
 loggable! {
     MLLog {
+        #[error("Dropped {count} new-connection events for beaconing: channel full")]
+        ConnectionFeedDropped { count: u64 } => tracing::Level::WARN,
+
         #[error("ML models loaded - {info}")]
         ModelsLoaded { info: String } => tracing::Level::INFO,
 

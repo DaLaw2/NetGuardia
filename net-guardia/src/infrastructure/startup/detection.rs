@@ -11,6 +11,7 @@ use crate::adapter::model_loading::onnx_runtime::OnnxRuntimeLoader;
 use crate::adapter::model_promotion_store::FsModelPromotionStore;
 use crate::common::error::Error;
 use crate::core::common::statistics::FlowStatistics;
+use crate::core::inference::connection_feed::ConnectionFeed;
 use crate::core::inference::drift_detector::{DriftDetectorHandle, DriftDetectorRunner};
 use crate::core::inference::inference_runtime::InferenceRuntime;
 use crate::core::inference::model_promotion::PromoteGate;
@@ -29,12 +30,20 @@ use crate::interface::detection::model_runtime::ModelRuntimeLoader;
 pub fn build_detection(foundation: &FoundationRuntime) -> Result<DetectionRuntime, Error> {
     let (inference_config, ml_manifest) = load_inference_config(&foundation.app_config)?;
     let (drift_detector, drift_detector_runner) = build_drift_detector(&foundation.app_config);
+    let connection_channel_capacity = foundation
+        .app_config
+        .load()
+        .detection
+        .beaconing
+        .connection_channel_capacity;
+    let (connection_feed, connection_start_rx) = ConnectionFeed::channel(connection_channel_capacity);
     let inference_runtime = Arc::new(InferenceRuntime::new(
         foundation.app_config.clone(),
         inference_config,
         ml_manifest,
         drift_detector.clone(),
         foundation.channels.audit_tx.clone(),
+        connection_feed,
     )?);
 
     let flow_stats_cfg = foundation.app_config.load();
@@ -63,6 +72,7 @@ pub fn build_detection(foundation: &FoundationRuntime) -> Result<DetectionRuntim
         flow_statistics,
         drift_detector,
         drift_detector_runner: Some(drift_detector_runner),
+        connection_start_rx: Some(connection_start_rx),
         promote_gate,
         model_promotion_deps,
     })
