@@ -4,6 +4,7 @@ pub enum FallbackOutcome {
     BlockFailed,
     WhitelistSkipped,
     CooldownSkipped,
+    BelowConfidence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

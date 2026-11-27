@@ -831,3 +831,22 @@ async fn untriggered_event_uses_fallback() {
     );
     assert_eq!(mock.blocked_ips.lock().as_slice(), &[event.source_ip]);
 }
+
+#[tokio::test]
+async fn low_confidence_untriggered_event_is_not_blocked() {
+    let mock = Arc::new(MockAccessControl::new());
+    let engine = test_engine(mock.clone()).await;
+    engine.matcher.playbooks.store(Arc::new(Vec::new()));
+    let min = engine.matcher.config.load().soar.fallback_min_confidence;
+    let event = test_event(min - 0.1, None, "1.2.3.4", false);
+
+    let outcome = engine.handle_threat_event(&event).await.expect("handle event");
+
+    assert_eq!(
+        outcome,
+        ThreatHandleOutcome::Fallback {
+            outcome: FallbackOutcome::BelowConfidence
+        }
+    );
+    assert!(mock.blocked_ips.lock().is_empty());
+}

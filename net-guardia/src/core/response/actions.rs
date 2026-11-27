@@ -327,6 +327,15 @@ impl SoarEngine {
             return Ok(FallbackOutcome::WhitelistSkipped);
         }
         let fallback_cfg = self.matcher.config.load().soar.clone();
+        if event.confidence < fallback_cfg.fallback_min_confidence {
+            log!(SoarLog::FallbackBelowConfidence(
+                event.source_ip.clone(),
+                event.attack_type.clone(),
+                event.confidence,
+                fallback_cfg.fallback_min_confidence,
+            ));
+            return Ok(FallbackOutcome::BelowConfidence);
+        }
         if self.is_cooldown_active(
             FALLBACK_PLAYBOOK_ID,
             &event.source_ip,

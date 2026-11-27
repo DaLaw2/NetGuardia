@@ -38,6 +38,10 @@ pub struct SoarConfig {
     pub frequency_retention_secs: u64,
     #[setting(key = "soar_fallback_cooldown_secs", default = "300")]
     pub fallback_cooldown_secs: i64,
+    /// Events no playbook handles are only auto-blocked at or above this fused confidence;
+    /// 0.80 covers Suricata severity 1-2 and confident ML detections.
+    #[setting(key = "soar_fallback_min_confidence", default = "0.80")]
+    pub fallback_min_confidence: f32,
     #[setting(key = "soar_execution_list_limit", default = "100")]
     pub execution_list_limit: i64,
 }
@@ -89,6 +93,10 @@ impl SoarConfig {
         )?;
         require_config_field(self.frequency_retention_secs > 0, "soar.frequency_retention_secs")?;
         require_config_field(self.fallback_cooldown_secs >= 0, "soar.fallback_cooldown_secs")?;
+        require_config_field(
+            (0.0..=1.0).contains(&self.fallback_min_confidence),
+            "soar.fallback_min_confidence",
+        )?;
         require_config_field(
             (0.0..=1.0).contains(&self.default_single_source_high_min_confidence),
             "soar.default_single_source_high_min_confidence",
