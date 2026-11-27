@@ -15,6 +15,7 @@ use crate::core::common::config_service::ConfigService;
 use crate::core::common::notification_service::NotificationService;
 use crate::core::data_plane::acl_service::AclService;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
+use crate::core::data_plane::protocol_filter_service::ProtocolFilterService;
 use crate::core::data_plane::rate_limit_service::RateLimitService;
 use crate::core::response::engine::{SoarEngine, SoarEngineDeps};
 use crate::core::response::playbook_service::PlaybookService;
@@ -30,6 +31,8 @@ use crate::interface::data_plane::enforcement::DnsEnforcementPort;
 use crate::interface::data_plane::enforcement::GeoEnforcementPort;
 use crate::interface::data_plane::enforcement::RateLimitWritePort;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
+use crate::interface::data_plane::protocol_filter::{HttpFilterPort, SshFilterPort};
+use crate::interface::data_plane::protocol_filter_repo::ProtocolFilterRepo;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
@@ -87,6 +90,13 @@ pub async fn build_response(
         dns_filter_port,
         foundation.app_config.clone(),
     ));
+    let http_filter: Arc<dyn HttpFilterPort> = data_plane.ebpf_services.protocol_filter.clone();
+    let ssh_filter: Arc<dyn SshFilterPort> = data_plane.ebpf_services.protocol_filter.clone();
+    let protocol_filter_service = Arc::new(ProtocolFilterService::new(
+        foundation.database.clone() as Arc<dyn ProtocolFilterRepo>,
+        http_filter,
+        ssh_filter,
+    ));
     let rate_limit_service = Arc::new(RateLimitService::new(
         foundation.database.clone() as Arc<dyn RateLimitWritePort>,
         rate_limit_port,
@@ -119,6 +129,7 @@ pub async fn build_response(
     dns_filter_service.restore().await;
     acl_service.restore().await;
     rate_limit_service.restore().await;
+    protocol_filter_service.restore().await;
 
     Ok(ResponseRuntime {
         acl_service,
@@ -126,6 +137,7 @@ pub async fn build_response(
         dns_filter_service,
         notification_service,
         playbook_service,
+        protocol_filter_service,
         rate_limit_service,
         soar_engine,
         rate_limit_owner_runner: Some(rate_limit_owner_runner),

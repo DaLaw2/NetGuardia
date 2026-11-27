@@ -3,6 +3,7 @@ mod api_key;
 mod audit;
 mod config;
 mod enforcement;
+mod protocol_filter;
 mod report_snapshot;
 mod soar;
 mod soar_block;
@@ -164,6 +165,22 @@ impl Database {
             );
             CREATE TABLE IF NOT EXISTS geo_blocked_countries (
                 country_code TEXT PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS protocol_http_services (
+                address TEXT PRIMARY KEY,
+                methods INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS protocol_ssh_services (
+                address TEXT PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS protocol_ssh_ip_lists (
+                list TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                PRIMARY KEY (list, ip)
+            );
+            CREATE TABLE IF NOT EXISTS protocol_ssh_white_list_mode (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,

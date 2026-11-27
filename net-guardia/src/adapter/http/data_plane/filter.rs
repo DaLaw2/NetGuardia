@@ -7,10 +7,10 @@ use serde::Deserialize;
 use crate::adapter::http::helpers::{bad_request, internal_error};
 use crate::common::error::Error;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
+use crate::core::data_plane::protocol_filter_service::ProtocolFilterService;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_version::IpVersion;
-use crate::interface::data_plane::protocol_filter::HttpFilterPort;
-use crate::interface::data_plane::protocol_filter::SshFilterPort;
+use crate::domain::data_plane::protocol_filter::SshIpList;
 
 pub fn initialize() -> Scope {
     web::scope("/filter")
@@ -126,136 +126,139 @@ fn ssh_blacklist_scope() -> Scope {
         .route("/{version}", web::delete().to(remove_ssh_black_list))
 }
 
-async fn get_http_service(path: web::Path<String>, service: web::Data<dyn HttpFilterPort>) -> impl Responder {
+async fn get_http_service(path: web::Path<String>, service: web::Data<ProtocolFilterService>) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
-    HttpResponse::Ok().json(service.get_http_service(version))
+    HttpResponse::Ok().json(service.get_http_services(version))
 }
 
 async fn add_http_service(
     path: web::Path<String>,
     payload: web::Json<(SocketAddr, Vec<HttpMethod>)>,
-    service: web::Data<dyn HttpFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
     let (addr, methods) = payload.into_inner();
-    protocol_filter_result(service.add_http_service(version, addr, methods))
+    protocol_filter_result(service.add_http_service(version, addr, methods).await)
 }
 
 async fn remove_http_service(
     path: web::Path<String>,
     payload: web::Json<(SocketAddr, Vec<HttpMethod>)>,
-    service: web::Data<dyn HttpFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
     let (addr, methods) = payload.into_inner();
-    protocol_filter_result(service.remove_http_service(version, addr, methods))
+    protocol_filter_result(service.remove_http_service(version, addr, methods).await)
 }
 
-async fn get_ssh_service(path: web::Path<String>, service: web::Data<dyn SshFilterPort>) -> impl Responder {
+async fn get_ssh_service(path: web::Path<String>, service: web::Data<ProtocolFilterService>) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
-    HttpResponse::Ok().json(service.get_ssh_service(version))
+    HttpResponse::Ok().json(service.get_ssh_services(version))
 }
 
 async fn add_ssh_service(
     path: web::Path<String>,
     payload: web::Json<SocketAddr>,
-    service: web::Data<dyn SshFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
-    protocol_filter_result(service.add_ssh_service(version, payload.into_inner()))
+    protocol_filter_result(service.add_ssh_service(version, payload.into_inner()).await)
 }
 
 async fn remove_ssh_service(
     path: web::Path<String>,
     payload: web::Json<SocketAddr>,
-    service: web::Data<dyn SshFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
-    protocol_filter_result(service.remove_ssh_service(version, payload.into_inner()))
+    protocol_filter_result(service.remove_ssh_service(version, payload.into_inner()).await)
 }
 
-async fn is_ssh_white_list_enable(service: web::Data<dyn SshFilterPort>) -> impl Responder {
+async fn is_ssh_white_list_enable(service: web::Data<ProtocolFilterService>) -> impl Responder {
     HttpResponse::Ok().json(serde_json::json!({
-        "enabled": service.is_ssh_white_list_enable(),
+        "enabled": service.is_ssh_white_list_enabled(),
     }))
 }
 
-async fn enable_ssh_white_list(service: web::Data<dyn SshFilterPort>) -> impl Responder {
-    protocol_filter_result(service.enable_ssh_white_list())
+async fn enable_ssh_white_list(service: web::Data<ProtocolFilterService>) -> impl Responder {
+    protocol_filter_result(service.set_ssh_white_list_enabled(true).await)
 }
 
-async fn disable_ssh_white_list(service: web::Data<dyn SshFilterPort>) -> impl Responder {
-    protocol_filter_result(service.disable_ssh_white_list())
+async fn disable_ssh_white_list(service: web::Data<ProtocolFilterService>) -> impl Responder {
+    protocol_filter_result(service.set_ssh_white_list_enabled(false).await)
 }
 
-async fn get_ssh_white_list(path: web::Path<String>, service: web::Data<dyn SshFilterPort>) -> impl Responder {
-    let Some(version) = parse_ip_version(&path) else {
-        return bad_request("invalid IP version");
-    };
-    HttpResponse::Ok().json(service.get_ssh_white_list(version))
+async fn get_ssh_white_list(path: web::Path<String>, service: web::Data<ProtocolFilterService>) -> impl Responder {
+    get_ssh_ips(SshIpList::WhiteList, &path, &service)
 }
 
 async fn add_ssh_white_list(
     path: web::Path<String>,
     payload: web::Json<IpAddr>,
-    service: web::Data<dyn SshFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
-    let Some(version) = parse_ip_version(&path) else {
-        return bad_request("invalid IP version");
-    };
-    protocol_filter_result(service.add_ssh_white_list(version, payload.into_inner()))
+    add_ssh_ip(SshIpList::WhiteList, &path, payload.into_inner(), &service).await
 }
 
 async fn remove_ssh_white_list(
     path: web::Path<String>,
     payload: web::Json<IpAddr>,
-    service: web::Data<dyn SshFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
-    let Some(version) = parse_ip_version(&path) else {
-        return bad_request("invalid IP version");
-    };
-    protocol_filter_result(service.remove_ssh_white_list(version, payload.into_inner()))
+    remove_ssh_ip(SshIpList::WhiteList, &path, payload.into_inner(), &service).await
 }
 
-async fn get_ssh_black_list(path: web::Path<String>, service: web::Data<dyn SshFilterPort>) -> impl Responder {
-    let Some(version) = parse_ip_version(&path) else {
-        return bad_request("invalid IP version");
-    };
-    HttpResponse::Ok().json(service.get_ssh_black_list(version))
+async fn get_ssh_black_list(path: web::Path<String>, service: web::Data<ProtocolFilterService>) -> impl Responder {
+    get_ssh_ips(SshIpList::BlackList, &path, &service)
 }
 
 async fn add_ssh_black_list(
     path: web::Path<String>,
     payload: web::Json<IpAddr>,
-    service: web::Data<dyn SshFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
-    let Some(version) = parse_ip_version(&path) else {
-        return bad_request("invalid IP version");
-    };
-    protocol_filter_result(service.add_ssh_black_list(version, payload.into_inner()))
+    add_ssh_ip(SshIpList::BlackList, &path, payload.into_inner(), &service).await
 }
 
 async fn remove_ssh_black_list(
     path: web::Path<String>,
     payload: web::Json<IpAddr>,
-    service: web::Data<dyn SshFilterPort>,
+    service: web::Data<ProtocolFilterService>,
 ) -> impl Responder {
-    let Some(version) = parse_ip_version(&path) else {
+    remove_ssh_ip(SshIpList::BlackList, &path, payload.into_inner(), &service).await
+}
+
+fn get_ssh_ips(list: SshIpList, path: &str, service: &ProtocolFilterService) -> HttpResponse {
+    let Some(version) = parse_ip_version(path) else {
         return bad_request("invalid IP version");
     };
-    protocol_filter_result(service.remove_ssh_black_list(version, payload.into_inner()))
+    HttpResponse::Ok().json(service.get_ssh_ips(list, version))
+}
+
+async fn add_ssh_ip(list: SshIpList, path: &str, ip: IpAddr, service: &ProtocolFilterService) -> HttpResponse {
+    let Some(version) = parse_ip_version(path) else {
+        return bad_request("invalid IP version");
+    };
+    protocol_filter_result(service.add_ssh_ip(list, version, ip).await)
+}
+
+async fn remove_ssh_ip(list: SshIpList, path: &str, ip: IpAddr, service: &ProtocolFilterService) -> HttpResponse {
+    let Some(version) = parse_ip_version(path) else {
+        return bad_request("invalid IP version");
+    };
+    protocol_filter_result(service.remove_ssh_ip(list, version, ip).await)
 }
 
 #[cfg(test)]

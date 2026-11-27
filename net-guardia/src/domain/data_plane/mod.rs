@@ -8,4 +8,5 @@ pub mod ip_address;
 pub mod ip_version;
 pub mod list_type;
 pub mod log;
+pub mod protocol_filter;
 pub mod user_packet;

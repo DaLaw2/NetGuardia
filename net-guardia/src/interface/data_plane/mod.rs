@@ -8,4 +8,5 @@ pub mod enforcement;
 pub mod geo_block_api;
 pub mod packet_sink;
 pub mod protocol_filter;
+pub mod protocol_filter_repo;
 pub mod rate_limit_api;

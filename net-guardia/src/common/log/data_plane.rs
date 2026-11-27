@@ -27,6 +27,18 @@ loggable! {
         #[error("Failed to roll back DNS domain '{domain}': {error}")]
         DnsRollbackFailed { domain: String, error: String } => tracing::Level::ERROR,
 
+        #[error("Restored {count} protocol filter rules from database")]
+        ProtocolFiltersRestored { count: usize } => tracing::Level::INFO,
+
+        #[error("Failed to load protocol filter rules: {error}")]
+        ProtocolFilterLoadFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("Failed to restore protocol filter rule '{entry}': {error}")]
+        ProtocolFilterRestoreFailed { entry: String, error: String } => tracing::Level::WARN,
+
+        #[error("Failed to roll back protocol filter rule '{entry}': {error}")]
+        ProtocolFilterRollbackFailed { entry: String, error: String } => tracing::Level::ERROR,
+
         #[error("Failed to restore geo-blocked countries: {error}")]
         GeoRestoreFailed { error: String } => tracing::Level::WARN,
 

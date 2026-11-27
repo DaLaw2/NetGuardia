@@ -29,8 +29,6 @@ use crate::infrastructure::logger::Logger;
 use crate::infrastructure::startup::SystemRuntime;
 use crate::infrastructure::system::ShutdownHandle;
 use crate::interface::data_plane::drop_stats::DropStatsPort;
-use crate::interface::data_plane::protocol_filter::HttpFilterPort;
-use crate::interface::data_plane::protocol_filter::SshFilterPort;
 use crate::interface::identity::api_key::ApiKeyRepo;
 use crate::interface::identity::api_key_hasher::ApiKeyHasher;
 use crate::interface::identity::auth_repo::LoginAttemptRepo;
@@ -188,8 +186,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
     let log_buffer = params.log_buffer;
 
     let access_control = runtime.data_plane.ebpf_services.access_control.clone();
-    let http_filter: Arc<dyn HttpFilterPort> = runtime.data_plane.ebpf_services.protocol_filter.clone();
-    let ssh_filter: Arc<dyn SshFilterPort> = runtime.data_plane.ebpf_services.protocol_filter.clone();
+    let protocol_filter_service = runtime.response.protocol_filter_service.clone();
     let geo_block = runtime.data_plane.ebpf_services.geo_block.clone();
     let rate_limit = runtime.data_plane.ebpf_services.rate_limit.clone();
     let drop_monitor = runtime.data_plane.ebpf_services.drop_monitor.clone();
@@ -249,8 +246,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .app_data(web::Data::from(api_key_hasher.clone()))
             .app_data(web::Data::from(secret_store.clone()))
             .app_data(web::Data::from(access_control.clone()))
-            .app_data(web::Data::from(http_filter.clone()))
-            .app_data(web::Data::from(ssh_filter.clone()))
+            .app_data(web::Data::from(protocol_filter_service.clone()))
             .app_data(web::Data::from(geo_block.clone()))
             .app_data(web::Data::from(rate_limit.clone()))
             .app_data(web::Data::from(drop_monitor.clone()))
