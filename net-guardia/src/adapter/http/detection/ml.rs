@@ -434,7 +434,6 @@ mod tests {
                 since: SystemTime::UNIX_EPOCH,
                 last_attempted_path: Some(PathBuf::from("models/manifest.yaml")),
             },
-            Arc::new(test_inference_config()),
             Arc::new(ArcSwap::from_pointee(AppConfig::defaults())),
         ))
     }

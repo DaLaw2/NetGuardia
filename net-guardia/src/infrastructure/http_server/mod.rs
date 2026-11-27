@@ -178,7 +178,6 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
     let runtime = params.runtime;
     let app_config = runtime.foundation.app_config.clone();
     let runtime_state = runtime.foundation.runtime_state.clone();
-    let inference_config = runtime.detection.inference_config.clone();
 
     let database = runtime.foundation.database.clone();
     let secret_store = runtime.foundation.secret_store.clone();
@@ -239,7 +238,6 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .wrap(cors(app_config.load().http_server.cors_allowed_origins.clone()))
             .app_data(web::Data::from(app_config.clone()))
             .app_data(web::Data::from(runtime_state.clone() as Arc<dyn XdpModeQuery>))
-            .app_data(web::Data::from(inference_config.clone()))
             .app_data(web::Data::from(database.clone() as Arc<dyn LoginAttemptRepo>))
             .app_data(web::Data::from(database.clone() as Arc<dyn ApiKeyRepo>))
             .app_data(web::Data::from(database.clone() as Arc<dyn AuditRepo>))

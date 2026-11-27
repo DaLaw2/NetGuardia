@@ -147,6 +147,7 @@ pub fn reload_model_from_disk(
                     );
                     inference.swap_state(ModelSourceState::Active {
                         adapter,
+                        config: Arc::new(config),
                         info: info.clone(),
                     });
                     log!(MLLog::ModelReloadSuccess);

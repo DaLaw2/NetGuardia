@@ -225,11 +225,13 @@ impl Engine {
     }
 
     fn update_drift(&self, batch: &[FlowSnapshot]) {
+        let Some(config) = self.inference_pipeline.active_config() else {
+            return;
+        };
         let batch = &batch[..batch.len().min(self.batch_size)];
-        let config = &self.inference_pipeline.config;
         for flow in batch {
             let features = FlowFeatures::extract_from_stats(&flow.feature_stats, &config.ae_feature_names);
-            self.drift_detector.update(features.features);
+            self.drift_detector.update(features.features, config.clone());
         }
     }
 

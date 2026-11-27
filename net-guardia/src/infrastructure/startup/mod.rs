@@ -37,7 +37,6 @@ use crate::core::response::scheduler::TtlScheduler;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{AuditEvent, DriftDetectedEvent, ThreatDetectedEvent};
 use crate::domain::common::system::health::EbpfHealth;
-use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 use crate::infrastructure::health::SystemHealth;
 use crate::infrastructure::log_buffer::LogBuffer;
 use crate::infrastructure::logger::Logger;
@@ -118,7 +117,6 @@ pub struct IdentityRuntime {
 }
 
 pub struct DetectionRuntime {
-    pub inference_config: Arc<MLInferenceConfig>,
     pub inference_runtime: Arc<InferenceRuntime>,
     pub flow_statistics: Arc<FlowStatistics>,
     pub drift_detector: DriftDetectorHandle,

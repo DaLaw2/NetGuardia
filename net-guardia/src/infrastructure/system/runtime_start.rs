@@ -182,7 +182,12 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
             runtime.detection.inference_runtime.ml_inference.clone(),
             runtime.detection.inference_runtime.model_runtime_loader.clone(),
             runtime.detection.inference_runtime.model_artifact_resolver.clone(),
-            runtime.detection.inference_config.num_ae_features(),
+            runtime
+                .detection
+                .inference_runtime
+                .ml_inference
+                .active_config()
+                .map_or(0, |config| config.num_ae_features()),
             runtime.detection.inference_runtime.ml_inference.attack_type_count(),
             runtime.detection.inference_runtime.ml_inference.model_source_status(),
         )

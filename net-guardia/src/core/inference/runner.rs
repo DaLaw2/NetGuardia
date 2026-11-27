@@ -26,7 +26,6 @@ use crate::interface::detection::model_runtime::RuntimeTensor;
 
 pub struct Inference {
     state: ArcSwap<ModelSourceState>,
-    pub config: Arc<MLInferenceConfig>,
     app_config: Arc<ArcSwap<AppConfig>>,
     qps_recent: AtomicU32,
     cb_phase: AtomicU8,
@@ -40,14 +39,9 @@ const CB_OPEN: u8 = 1;
 const CB_HALF_OPEN: u8 = 2;
 
 impl Inference {
-    pub fn new(
-        initial_state: ModelSourceState,
-        config: Arc<MLInferenceConfig>,
-        app_config: Arc<ArcSwap<AppConfig>>,
-    ) -> Self {
+    pub fn new(initial_state: ModelSourceState, app_config: Arc<ArcSwap<AppConfig>>) -> Self {
         Self {
             state: ArcSwap::from_pointee(initial_state),
-            config,
             app_config,
             qps_recent: AtomicU32::new(0),
             cb_phase: AtomicU8::new(CB_CLOSED),
@@ -82,6 +76,13 @@ impl Inference {
         self.state.load().is_active()
     }
 
+    pub fn active_config(&self) -> Option<Arc<MLInferenceConfig>> {
+        match self.state.load().as_ref() {
+            ModelSourceState::Active { config, .. } => Some(config.clone()),
+            ModelSourceState::Dormant | ModelSourceState::Error { .. } => None,
+        }
+    }
+
     pub fn confirmations_for_attack_type(&self, attack_type: CanonicalAttackType) -> Option<usize> {
         match self.state.load().as_ref() {
             ModelSourceState::Active { adapter, .. } => adapter.confirmations_for(attack_type),
@@ -104,14 +105,14 @@ impl Inference {
         }
 
         let guard = self.state.load();
-        let adapter = match guard.as_ref() {
-            ModelSourceState::Active { adapter, .. } => adapter,
+        let (adapter, config) = match guard.as_ref() {
+            ModelSourceState::Active { adapter, config, .. } => (adapter, config.as_ref()),
             ModelSourceState::Dormant | ModelSourceState::Error { .. } => {
                 return Vec::new();
             }
         };
 
-        match panic::catch_unwind(AssertUnwindSafe(|| self.infer_batch_inner(adapter, flows))) {
+        match panic::catch_unwind(AssertUnwindSafe(|| self.infer_batch_inner(adapter, config, flows))) {
             Ok(results) => {
                 self.record_success();
                 results
@@ -127,7 +128,12 @@ impl Inference {
         }
     }
 
-    fn infer_batch_inner(&self, adapter: &MLModelAdapter, flows: &[FlowSnapshot]) -> Vec<DetectionResult> {
+    fn infer_batch_inner(
+        &self,
+        adapter: &MLModelAdapter,
+        config: &MLInferenceConfig,
+        flows: &[FlowSnapshot],
+    ) -> Vec<DetectionResult> {
         match adapter {
             MLModelAdapter::Pipeline {
                 stages,
@@ -135,19 +141,33 @@ impl Inference {
                 detection_rules,
                 labels,
                 normal_label,
-            } => self.infer_pipeline(stages, outputs, detection_rules, labels, normal_label, flows),
+            } => self.infer_pipeline(
+                PipelineSpec {
+                    stages,
+                    outputs,
+                    detection_rules,
+                    labels,
+                    normal_label,
+                },
+                config,
+                flows,
+            ),
         }
     }
 
     fn infer_pipeline(
         &self,
-        stages: &[PipelineStageAdapter],
-        outputs: &[PipelineOutputSpec],
-        detection_rules: &[DetectionRuleSpec],
-        labels: &BTreeMap<String, LabelSpec>,
-        normal_label: &str,
+        spec: PipelineSpec<'_>,
+        config: &MLInferenceConfig,
         flows: &[FlowSnapshot],
     ) -> Vec<DetectionResult> {
+        let PipelineSpec {
+            stages,
+            outputs,
+            detection_rules,
+            labels,
+            normal_label,
+        } = spec;
         let n = flows.len();
         let mut scalar_outputs: HashMap<String, Vec<f32>> = HashMap::new();
         let mut matrix_outputs: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
@@ -155,7 +175,7 @@ impl Inference {
         let mut min_confidences: HashMap<String, f32> = HashMap::new();
 
         for stage in stages {
-            let rows = match self.pipeline_stage_rows(stage, flows, &scalar_outputs) {
+            let rows = match self.pipeline_stage_rows(config, stage, flows, &scalar_outputs) {
                 Ok(rows) => rows,
                 Err(err) => {
                     log!(MLLog::InferenceFailed(stage.id.clone(), err.to_string()));
@@ -220,6 +240,7 @@ impl Inference {
 
     fn pipeline_stage_rows(
         &self,
+        config: &MLInferenceConfig,
         stage: &PipelineStageAdapter,
         flows: &[FlowSnapshot],
         scalar_outputs: &HashMap<String, Vec<f32>>,
@@ -230,7 +251,9 @@ impl Inference {
             for input in &stage.inputs {
                 match input.source {
                     StageInputSource::Feature => {
-                        row.push(self.preprocess_pipeline_feature(flow, &input.name, &stage.preprocessing)? as f32);
+                        row.push(
+                            self.preprocess_pipeline_feature(config, flow, &input.name, &stage.preprocessing)? as f32,
+                        );
                     }
                     StageInputSource::StageOutput => {
                         let Some(source_stage) = input.stage.as_ref() else {
@@ -261,41 +284,38 @@ impl Inference {
 
     fn preprocess_pipeline_feature(
         &self,
+        config: &MLInferenceConfig,
         flow: &FlowSnapshot,
         feature_name: &str,
         steps: &[PreprocessingStep],
     ) -> Result<f64, MLError> {
         let mut value = flow.feature_stats.get(feature_name);
         for step in steps {
-            value = self.apply_preprocessing_step(feature_name, value, step)?;
+            value = self.apply_preprocessing_step(config, feature_name, value, step)?;
         }
         Ok(value)
     }
 
     fn apply_preprocessing_step(
         &self,
+        config: &MLInferenceConfig,
         feature_name: &str,
         value: f64,
         step: &PreprocessingStep,
     ) -> Result<f64, MLError> {
         match step {
             PreprocessingStep::StandardScaler { .. } => {
-                let Some(idx) = self
-                    .config
-                    .ae_feature_names
-                    .iter()
-                    .position(|name| name == feature_name)
-                else {
+                let Some(idx) = config.ae_feature_names.iter().position(|name| name == feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "standard_scaler missing feature '{feature_name}' in sidecar"
                     )));
                 };
-                let Some(mean) = self.config.ae_scaler_mean.get(idx) else {
+                let Some(mean) = config.ae_scaler_mean.get(idx) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "standard_scaler missing mean for feature '{feature_name}'"
                     )));
                 };
-                let Some(std) = self.config.ae_scaler_std.get(idx) else {
+                let Some(std) = config.ae_scaler_std.get(idx) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "standard_scaler missing std for feature '{feature_name}'"
                     )));
@@ -303,7 +323,7 @@ impl Inference {
                 if *std > 0.0 { Ok((value - mean) / std) } else { Ok(0.0) }
             }
             PreprocessingStep::MinMaxScaler { .. } => {
-                let Some(params) = self.config.minmax_params.get(feature_name) else {
+                let Some(params) = config.minmax_params.get(feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "minmax_scaler missing params for feature '{feature_name}'"
                     )));
@@ -316,7 +336,7 @@ impl Inference {
                 }
             }
             PreprocessingStep::RobustScaler { .. } => {
-                let Some(params) = self.config.robust_params.get(feature_name) else {
+                let Some(params) = config.robust_params.get(feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "robust_scaler missing params for feature '{feature_name}'"
                     )));
@@ -338,7 +358,7 @@ impl Inference {
             }
             PreprocessingStep::Clip { min, max } => Ok(value.clamp(f64::from(*min), f64::from(*max))),
             PreprocessingStep::Quantile { .. } => {
-                let Some(params) = self.config.quantile_params.get(feature_name) else {
+                let Some(params) = config.quantile_params.get(feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "quantile preprocessing missing params for feature '{feature_name}'"
                     )));
@@ -498,6 +518,14 @@ fn quantile_transform(value: f64, values: &[f64], quantiles: &[f64], feature_nam
         }
     }
     Ok(*quantiles.last().unwrap_or(&1.0))
+}
+
+struct PipelineSpec<'a> {
+    stages: &'a [PipelineStageAdapter],
+    outputs: &'a [PipelineOutputSpec],
+    detection_rules: &'a [DetectionRuleSpec],
+    labels: &'a BTreeMap<String, LabelSpec>,
+    normal_label: &'a str,
 }
 
 #[derive(Clone, Copy)]
@@ -841,7 +869,6 @@ mod tests {
         );
         let inference = Inference::new(
             ModelSourceState::Dormant,
-            Arc::new(config),
             Arc::new(ArcSwap::from_pointee(AppConfig::defaults())),
         );
 
@@ -862,7 +889,7 @@ mod tests {
         ];
 
         let value = steps.iter().try_fold(30.0, |value, step| {
-            inference.apply_preprocessing_step("flow_duration", value, step)
+            inference.apply_preprocessing_step(&config, "flow_duration", value, step)
         });
 
         assert_eq!(value.expect("preprocess"), 100.0);
@@ -874,11 +901,7 @@ mod tests {
         app_config.ml.circuit_breaker.threshold = 1;
         app_config.ml.circuit_breaker.cooldown_secs = 60;
 
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(app_config)),
-        );
+        let inference = Inference::new(ModelSourceState::Dormant, Arc::new(ArcSwap::from_pointee(app_config)));
 
         inference.record_failure();
 
@@ -891,11 +914,7 @@ mod tests {
         app_config.ml.circuit_breaker.threshold = 1;
         app_config.ml.circuit_breaker.cooldown_secs = 0;
 
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(app_config)),
-        );
+        let inference = Inference::new(ModelSourceState::Dormant, Arc::new(ArcSwap::from_pointee(app_config)));
 
         inference.record_failure();
 
@@ -909,11 +928,7 @@ mod tests {
         app_config.ml.circuit_breaker.threshold = 1;
         app_config.ml.circuit_breaker.cooldown_secs = 0;
 
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(app_config)),
-        );
+        let inference = Inference::new(ModelSourceState::Dormant, Arc::new(ArcSwap::from_pointee(app_config)));
 
         inference.record_failure();
         assert!(!inference.is_circuit_open());

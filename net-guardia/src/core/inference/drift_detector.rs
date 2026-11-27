@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use macros::log;
@@ -10,12 +11,17 @@ use crate::common::log::audit::AuditLog;
 use crate::domain::common::event::DriftDetectedEvent;
 use crate::domain::detection::drift::{DriftReport, FeatureBaselines};
 use crate::domain::detection::log::MLLog;
+use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 
 const DRIFT_AUDIT_ACTOR: &str = "system";
 const DRIFT_AUDIT_ACTION: &str = "ml_drift_detected";
 
 enum DriftCmd {
-    Update(Vec<f64>),
+    /// Carries the sidecar that produced `features`, so baselines follow model hot-reloads.
+    Update {
+        features: Vec<f64>,
+        config: Arc<MLInferenceConfig>,
+    },
     CheckDrift {
         reply: oneshot::Sender<Option<DriftReport>>,
     },
@@ -28,24 +34,17 @@ pub struct DriftDetectorHandle {
 
 pub struct DriftDetectorRunner {
     rx: mpsc::Receiver<DriftCmd>,
-    baselines: Option<FeatureBaselines>,
     drift_window: Duration,
     max_snapshots: usize,
 }
 
 impl DriftDetectorHandle {
-    pub fn new(
-        baselines: Option<FeatureBaselines>,
-        drift_window: Duration,
-        max_snapshots: usize,
-        channel_capacity: usize,
-    ) -> (Self, DriftDetectorRunner) {
+    pub fn new(drift_window: Duration, max_snapshots: usize, channel_capacity: usize) -> (Self, DriftDetectorRunner) {
         let (tx, rx) = mpsc::channel::<DriftCmd>(channel_capacity);
         (
             Self { tx },
             DriftDetectorRunner {
                 rx,
-                baselines,
                 drift_window,
                 max_snapshots,
             },
@@ -55,10 +54,20 @@ impl DriftDetectorHandle {
 
 impl DriftDetectorRunner {
     pub async fn run(mut self) {
-        let mut detector = DriftDetector::new(self.baselines, self.drift_window, self.max_snapshots);
+        let mut detector = DriftDetector::new(None, self.drift_window, self.max_snapshots);
+        let mut baseline_source: Option<Arc<MLInferenceConfig>> = None;
         while let Some(cmd) = self.rx.recv().await {
             match cmd {
-                DriftCmd::Update(features) => detector.update(features),
+                DriftCmd::Update { features, config } => {
+                    if !baseline_source
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &config))
+                    {
+                        detector.rebase(FeatureBaselines::from_inference_config(&config));
+                        baseline_source = Some(config);
+                    }
+                    detector.update(features);
+                }
                 DriftCmd::CheckDrift { reply } => {
                     let _ = reply.send(detector.check_drift());
                 }
@@ -68,8 +77,8 @@ impl DriftDetectorRunner {
 }
 
 impl DriftDetectorHandle {
-    pub fn update(&self, features: Vec<f64>) {
-        if let Err(err) = self.tx.try_send(DriftCmd::Update(features)) {
+    pub fn update(&self, features: Vec<f64>, config: Arc<MLInferenceConfig>) {
+        if let Err(err) = self.tx.try_send(DriftCmd::Update { features, config }) {
             let reason = match err {
                 TrySendError::Full(_) => "channel full",
                 TrySendError::Closed(_) => "channel closed",
@@ -113,6 +122,14 @@ impl DriftDetector {
             drift_window,
             max_snapshots,
         }
+    }
+
+    /// Switches to a new model's baselines; snapshots from the previous model are discarded
+    /// because they were extracted against a different feature set.
+    pub fn rebase(&mut self, baselines: Option<FeatureBaselines>) {
+        self.num_features = baselines.as_ref().map_or(0, |b| b.names.len());
+        self.baselines = baselines;
+        self.snapshots.clear();
     }
 
     pub fn update(&mut self, features: Vec<f64>) {
@@ -219,12 +236,15 @@ pub async fn run_drift_monitor(drift_detector: DriftDetectorHandle, drift_tx: br
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::time::timeout;
 
     use crate::core::inference::drift_detector::{DriftDetector, DriftDetectorHandle};
     use crate::domain::detection::drift::FeatureBaselines;
+    use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 
     fn make_baselines(n: usize) -> FeatureBaselines {
         FeatureBaselines {
@@ -302,10 +322,50 @@ mod tests {
         );
     }
 
+    fn test_inference_config() -> MLInferenceConfig {
+        sidecar_with_baseline(0.0, 1.0)
+    }
+
+    fn sidecar_with_baseline(mean: f64, std: f64) -> MLInferenceConfig {
+        MLInferenceConfig {
+            ae_feature_names: vec!["fwd_bytes".to_string()],
+            ae_clip_params: HashMap::new(),
+            ae_scaler_mean: vec![mean],
+            ae_scaler_std: vec![std],
+            ae_post_clip_min: -5.0,
+            ae_post_clip_max: 5.0,
+            classifier_feature_names: vec!["fwd_bytes".to_string()],
+            minmax_params: HashMap::new(),
+            robust_params: HashMap::new(),
+            quantile_params: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn baselines_follow_model_reload() {
+        let (handle, runner) = DriftDetectorHandle::new(Duration::from_secs(3600), 10_000, 16);
+        tokio::spawn(runner.run());
+        let old_model = Arc::new(sidecar_with_baseline(0.0, 1.0));
+        let new_model = Arc::new(sidecar_with_baseline(1_000.0, 10.0));
+
+        handle.update(vec![0.0], old_model.clone());
+        assert!(handle.check_drift().await.is_none());
+
+        handle.update(vec![1_000.0], new_model.clone());
+        assert!(
+            handle.check_drift().await.is_none(),
+            "traffic at the new model's mean must not drift against the old baseline"
+        );
+
+        handle.update(vec![0.0], old_model);
+        handle.update(vec![1_000.0], new_model);
+        assert!(handle.check_drift().await.is_none());
+    }
+
     #[tokio::test]
     async fn check_drift_does_not_wait_behind_full_update_channel() {
-        let (handle, _runner) = DriftDetectorHandle::new(None, Duration::from_secs(3600), 10, 1);
-        handle.update(vec![1.0]);
+        let (handle, _runner) = DriftDetectorHandle::new(Duration::from_secs(3600), 10, 1);
+        handle.update(vec![1.0], Arc::new(test_inference_config()));
 
         let result = timeout(Duration::from_millis(50), handle.check_drift())
             .await

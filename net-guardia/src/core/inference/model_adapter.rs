@@ -8,6 +8,7 @@ use crate::domain::detection::attack_type::{CanonicalAttackType, translate};
 use crate::domain::detection::manifest::{
     DetectionRuleSpec, LabelSpec, OutputHeadSpec, PipelineOutputSpec, PreprocessingStep, StageInputSpec, StageKind,
 };
+use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 use crate::domain::detection::model_source::{ModelInfo, ModelSourceStatus};
 use crate::interface::detection::model_runtime::ModelRuntime;
 
@@ -54,8 +55,10 @@ fn confirmations_from_labels(labels: &BTreeMap<String, LabelSpec>, attack_type: 
 #[derive(Clone)]
 pub enum ModelSourceState {
     Dormant,
+    /// The adapter and its preprocessing sidecar are one model package and swap together.
     Active {
         adapter: MLModelAdapter,
+        config: Arc<MLInferenceConfig>,
         info: ModelInfo,
     },
     Error {
