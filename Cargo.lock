@@ -2746,17 +2746,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "net-guardia-cli"
-version = "1.0.0"
-dependencies = [
- "clap",
- "libc",
- "reqwest",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "network-types"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

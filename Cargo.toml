@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["net-guardia", "net-guardia-abi", "macros", "ingress-ebpf", "egress-ebpf", "net-guardia-cli"]
-default-members = ["net-guardia", "net-guardia-abi", "net-guardia-cli"]
+members = ["net-guardia", "net-guardia-abi", "macros", "ingress-ebpf", "egress-ebpf"]
+default-members = ["net-guardia", "net-guardia-abi"]
 
 [workspace.dependencies]
 # Local crates
