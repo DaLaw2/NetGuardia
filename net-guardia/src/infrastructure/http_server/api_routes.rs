@@ -1,4 +1,4 @@
-use actix_web::web;
+use actix_web::{Scope, web};
 
 use crate::adapter::http::data_plane::{acl, filter, rate_limit};
 use crate::adapter::http::detection::{byo, flow_trace, fusion, health, ml, model_upload, stats};
@@ -24,8 +24,7 @@ pub fn configure_authenticated_api(cfg: &mut web::ServiceConfig) {
             .wrap(CsrfMiddleware)
             .wrap(AuthMiddleware)
             .service(health::initialize())
-            .service(ml::initialize())
-            .service(model_upload::initialize())
+            .service(ml_scope())
             .service(byo::initialize())
             .service(fusion::initialize())
             .service(flow_trace::initialize())
@@ -43,4 +42,26 @@ pub fn configure_authenticated_api(cfg: &mut web::ServiceConfig) {
             .service(logs::initialize())
             .service(audit::initialize()),
     );
+}
+
+fn ml_scope() -> Scope {
+    ml::initialize().service(model_upload::initialize())
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::http::StatusCode;
+    use actix_web::{App, test};
+
+    use super::*;
+
+    #[actix_web::test]
+    async fn model_upload_route_is_reachable_under_ml_scope() {
+        let app = test::init_service(App::new().service(web::scope("/api").service(ml_scope()))).await;
+        let upload = test::TestRequest::post().uri("/api/ml/models/upload").to_request();
+        let current = test::TestRequest::get().uri("/api/ml/models/current").to_request();
+
+        assert_ne!(test::call_service(&app, upload).await.status(), StatusCode::NOT_FOUND);
+        assert_ne!(test::call_service(&app, current).await.status(), StatusCode::NOT_FOUND);
+    }
 }
