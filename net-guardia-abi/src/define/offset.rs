@@ -2,29 +2,30 @@ use core::mem::size_of;
 
 use network_types::eth::EthHdr;
 use network_types::ip::{Ipv4Hdr, Ipv6Hdr};
-use network_types::tcp::TcpHdr;
-use network_types::udp::UdpHdr;
 
 pub const ETHER_HEADER_START: usize = 0;
 pub const ETHER_HEADER_END: usize = ETHER_HEADER_START + size_of::<EthHdr>();
+pub const ETHER_TYPE_OFFSET: usize = 12;
 
-pub const IPV4_HEADER_START: usize = ETHER_HEADER_END;
-pub const IPV4_HEADER_END: usize = IPV4_HEADER_START + size_of::<Ipv4Hdr>();
+pub const ETHER_TYPE_IPV4: u16 = 0x0800;
+pub const ETHER_TYPE_IPV6: u16 = 0x86DD;
+pub const ETHER_TYPE_VLAN: u16 = 0x8100;
+pub const ETHER_TYPE_QINQ: u16 = 0x88A8;
+/// 802.1Q tag: 2-byte TCI followed by the encapsulated EtherType.
+pub const VLAN_TAG_LEN: usize = 4;
+/// Single 802.1Q tag or a QinQ (802.1ad + 802.1Q) stack.
+pub const MAX_VLAN_TAGS: usize = 2;
+/// Upper bound for `ParsedPacket::payload_offset`: two VLAN tags, a 60-byte IPv4 header and a
+/// 60-byte TCP header, rounded up.
+pub const MAX_PAYLOAD_OFFSET: usize = 256;
 
-pub const IPV6_HEADER_START: usize = ETHER_HEADER_END;
-pub const IPV6_HEADER_END: usize = IPV6_HEADER_START + size_of::<Ipv6Hdr>();
+pub const IPV4_HEADER_LEN: usize = size_of::<Ipv4Hdr>();
+pub const IPV6_HEADER_LEN: usize = size_of::<Ipv6Hdr>();
 
-pub const IPV4_TCP_HEADER_START: usize = IPV4_HEADER_END;
-pub const IPV4_TCP_HEADER_END: usize = IPV4_TCP_HEADER_START + size_of::<TcpHdr>();
-
-pub const IPV6_TCP_HEADER_START: usize = IPV6_HEADER_END;
-pub const IPV6_TCP_HEADER_END: usize = IPV6_TCP_HEADER_START + size_of::<TcpHdr>();
-
-pub const IPV4_UDP_HEADER_START: usize = IPV4_HEADER_END;
-pub const IPV4_UDP_HEADER_END: usize = IPV4_UDP_HEADER_START + size_of::<UdpHdr>();
-
-pub const IPV6_UDP_HEADER_START: usize = IPV6_HEADER_END;
-pub const IPV6_UDP_HEADER_END: usize = IPV6_UDP_HEADER_START + size_of::<UdpHdr>();
+#[inline(always)]
+pub const fn is_vlan_ether_type(ether_type: u16) -> bool {
+    ether_type == ETHER_TYPE_VLAN || ether_type == ETHER_TYPE_QINQ
+}
 
 #[cfg(not(feature = "user"))]
 const _: () = {
