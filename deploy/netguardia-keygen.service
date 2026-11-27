@@ -1,0 +1,9 @@
+[Unit]
+Description=Generate NetGuardia encryption keys on first boot
+ConditionPathExists=!/etc/netguardia/netguardia.env
+Before=netguardia.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/netguardia/bin/netguardia-keygen
+RemainAfterExit=yes

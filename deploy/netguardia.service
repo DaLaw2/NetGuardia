@@ -1,8 +1,9 @@
 [Unit]
 Description=NetGuardia Network Security Gateway
 Documentation=https://github.com/dalaw2/NetGuardia
-After=network.target
+After=network.target netguardia-keygen.service
 Wants=network.target
+Requires=netguardia-keygen.service
 
 [Service]
 Type=notify
@@ -32,7 +33,9 @@ SyslogIdentifier=netguardia
 
 # Environment
 Environment=RUST_LOG=info
-Environment=CONFIG_PATH=/opt/netguardia/config.toml
+# NETGUARDIA_DB_KEY and NETGUARDIA_SECRETS_KEY, generated once by netguardia-keygen.service.
+# Losing this file makes the encrypted database and stored secrets unreadable.
+EnvironmentFile=/etc/netguardia/netguardia.env
 
 [Install]
 WantedBy=multi-user.target

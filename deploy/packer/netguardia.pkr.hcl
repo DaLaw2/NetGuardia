@@ -187,8 +187,13 @@ build {
   }
 
   provisioner "file" {
-    source      = "../deploy/setup-wizard.sh"
-    destination = "/tmp/setup-wizard.sh"
+    source      = "../deploy/netguardia-keygen.service"
+    destination = "/tmp/netguardia-keygen.service"
+  }
+
+  provisioner "file" {
+    source      = "../deploy/scripts/netguardia-keygen.sh"
+    destination = "/tmp/netguardia-keygen.sh"
   }
 
   # ------ Debug binary gate ------
@@ -230,21 +235,10 @@ build {
       "cp /tmp/install.sh /tmp/deploy/scripts/install.sh",
       "cp /tmp/netguardia.service /tmp/deploy/netguardia.service",
       "cp /tmp/logrotate.conf /tmp/deploy/logrotate.conf",
+      "cp /tmp/netguardia-keygen.service /tmp/deploy/netguardia-keygen.service",
+      "cp /tmp/netguardia-keygen.sh /tmp/deploy/scripts/netguardia-keygen.sh",
 
-      "sudo /tmp/deploy/scripts/install.sh --local /tmp/net-guardia",
-
-      "# Install setup wizard",
-      "sudo install -m 0755 /tmp/setup-wizard.sh /opt/netguardia/bin/setup-wizard.sh",
-
-      "# Configure first-boot setup wizard via rc.local",
-      "sudo tee /etc/rc.local > /dev/null << 'RCEOF'",
-      "#!/bin/bash",
-      "if [ ! -f /opt/netguardia/config.toml ]; then",
-      "  /opt/netguardia/bin/setup-wizard.sh",
-      "fi",
-      "exit 0",
-      "RCEOF",
-      "sudo chmod +x /etc/rc.local"
+      "sudo /tmp/deploy/scripts/install.sh --local /tmp/net-guardia"
     ]
   }
 

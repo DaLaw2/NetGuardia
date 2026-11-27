@@ -1,11 +1,14 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use macros::log;
 use rand::Rng;
+use sd_notify::NotifyState;
 use tokio::signal;
+use tokio::time::interval;
 
 use crate::adapter::http::session::SessionCookieService;
 use crate::adapter::http::setup::SetupToken;
@@ -27,6 +30,11 @@ use crate::interface::identity::auth_repo::IdentityAuthRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
 use crate::interface::system::system_state::SystemStateRepo;
+
+/// The wizard waits for a human before the service can report READY, so it keeps pushing the
+/// systemd start deadline forward instead of being killed by `TimeoutStartSec`.
+const SETUP_START_TIMEOUT_EXTENSION: Duration = Duration::from_secs(90);
+const SETUP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub async fn seed_initial_data(database: &Arc<Database>) -> Result<(), Error> {
     database.seed_default_playbooks().await?;
@@ -78,20 +86,35 @@ pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32]) 
     };
     let handle = http_server::start_setup_server(params)?;
 
-    tokio::select! {
-        _ = setup_complete_flag.wait_complete() => {
-            log!(SystemLog::SetupCompleted);
-        }
-        _ = signal::ctrl_c() => {
-            log!(SystemLog::ShutdownDuringSetup);
-            handle.stop(true).await;
-            Err(SystemError::SetupInterrupted)?;
+    let setup_completed = setup_complete_flag.wait_complete();
+    let interrupted = signal::ctrl_c();
+    tokio::pin!(setup_completed, interrupted);
+    let mut keepalive = interval(SETUP_KEEPALIVE_INTERVAL);
+    loop {
+        tokio::select! {
+            _ = &mut setup_completed => {
+                log!(SystemLog::SetupCompleted);
+                break;
+            }
+            _ = &mut interrupted => {
+                log!(SystemLog::ShutdownDuringSetup);
+                handle.stop(true).await;
+                Err(SystemError::SetupInterrupted)?;
+            }
+            _ = keepalive.tick() => extend_systemd_start_timeout(),
         }
     }
 
     handle.stop(true).await;
     log!(SystemLog::SetupServerStopped);
     Ok(())
+}
+
+fn extend_systemd_start_timeout() {
+    let usec = u32::try_from(SETUP_START_TIMEOUT_EXTENSION.as_micros()).unwrap_or(u32::MAX);
+    if let Err(err) = sd_notify::notify(&[NotifyState::ExtendTimeoutUsec(usec)]) {
+        log!(SystemLog::SystemdNotifyFailed("ExtendTimeoutUsec", err.to_string()));
+    }
 }
 
 fn random_setup_token() -> String {

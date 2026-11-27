@@ -18,6 +18,7 @@ INSTALL_DIR="/opt/netguardia"
 BIN_DIR="${INSTALL_DIR}/bin"
 DATA_DIR="/var/lib/netguardia"
 LOG_DIR="/var/log/netguardia"
+ENV_FILE="/etc/netguardia/netguardia.env"
 SERVICE_USER="netguardia"
 SERVICE_GROUP="netguardia"
 GITHUB_REPO="dalaw2/NetGuardia"
@@ -110,7 +111,11 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEPLOY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if [[ -f "${DEPLOY_DIR}/netguardia.service" ]]; then
-    info "Installing systemd unit"
+    [[ -f "${DEPLOY_DIR}/netguardia-keygen.service" ]] || fatal "netguardia-keygen.service not found in ${DEPLOY_DIR}"
+    [[ -f "${SCRIPT_DIR}/netguardia-keygen.sh" ]] || fatal "netguardia-keygen.sh not found in ${SCRIPT_DIR}"
+    info "Installing systemd units"
+    install -m 0755 "${SCRIPT_DIR}/netguardia-keygen.sh" "${BIN_DIR}/netguardia-keygen"
+    install -m 0644 "${DEPLOY_DIR}/netguardia-keygen.service" /etc/systemd/system/netguardia-keygen.service
     install -m 0644 "${DEPLOY_DIR}/netguardia.service" /etc/systemd/system/netguardia.service
     systemctl daemon-reload
     systemctl enable netguardia.service
@@ -131,4 +136,5 @@ info "NetGuardia installed successfully"
 info "  Binary:  ${BIN_DIR}/net-guardia"
 info "  Data:    ${DATA_DIR}"
 info "  Logs:    ${LOG_DIR}"
+info "  Keys:    ${ENV_FILE} (generated on first start; back it up)"
 info "  Service: systemctl start netguardia"
