@@ -7,7 +7,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use macros::log;
 use rand::Rng;
 use sd_notify::NotifyState;
-use tokio::signal;
 use tokio::time::interval;
 
 use crate::adapter::http::session::SessionCookieService;
@@ -87,7 +86,7 @@ pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32]) 
     let handle = http_server::start_setup_server(params)?;
 
     let setup_completed = setup_complete_flag.wait_complete();
-    let interrupted = signal::ctrl_c();
+    let interrupted = super::signal::shutdown_signal();
     tokio::pin!(setup_completed, interrupted);
     let mut keepalive = interval(SETUP_KEEPALIVE_INTERVAL);
     loop {
@@ -96,9 +95,10 @@ pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32]) 
                 log!(SystemLog::SetupCompleted);
                 break;
             }
-            _ = &mut interrupted => {
+            signal = &mut interrupted => {
                 log!(SystemLog::ShutdownDuringSetup);
                 handle.stop(true).await;
+                signal?;
                 Err(SystemError::SetupInterrupted)?;
             }
             _ = keepalive.tick() => extend_systemd_start_timeout(),

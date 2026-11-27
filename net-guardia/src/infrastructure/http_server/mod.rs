@@ -148,6 +148,7 @@ pub fn start_setup_server(params: SetupServerParams) -> Result<ServerHandle, Err
     let server = match HttpServer::new(app.clone())
         .workers(1)
         .shutdown_timeout(1)
+        .disable_signals()
         .bind(format!("0.0.0.0:{}", port))
     {
         Ok(s) => s,
@@ -156,6 +157,7 @@ pub fn start_setup_server(params: SetupServerParams) -> Result<ServerHandle, Err
             HttpServer::new(app)
                 .workers(1)
                 .shutdown_timeout(1)
+                .disable_signals()
                 .bind(format!("0.0.0.0:{}", HTTP_FALLBACK_PORT))
                 .map_err(HttpError::BindPortError)?
         }
@@ -290,6 +292,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .route("/health/ready", web::get().to(ready::health_ready))
             .default_service(route().to(default::default_route))
     })
+    .disable_signals()
     .bind(format!("0.0.0.0:{}", port))
     .map_err(HttpError::BindPortError)?
     .run();

@@ -32,6 +32,9 @@ traceable! {
         #[error("Unexpected error")]
         UnexpectedError => tracing::Level::ERROR,
 
+        #[error("Failed to install shutdown signal handler: {err}")]
+        SignalHandlerFailed => tracing::Level::ERROR,
+
         #[error("HTTP server error")]
         HttpServerError => tracing::Level::ERROR,
 
