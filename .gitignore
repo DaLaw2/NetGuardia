@@ -50,3 +50,6 @@ docs/
 *.db
 *.db-shm
 *.db-wal
+
+# Demo service state (deploy/scripts/demo.sh)
+.demo/
