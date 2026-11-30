@@ -63,8 +63,8 @@ sysinfo = "0.39.0"
 maxminddb = "0.28.1"
 ipnetwork = "0.21.1"
 lru = "0.18.0"
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
-async-sqlite = { version = "0.5.7", default-features = false, features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher"] }
+async-sqlite = { version = "0.7", default-features = false, features = ["bundled-sqlcipher"] }
 argon2 = "0.5"
 rand = "0.10.1"
 base64 = "0.22"
