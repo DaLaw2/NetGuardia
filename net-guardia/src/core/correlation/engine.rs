@@ -16,13 +16,15 @@ use crate::domain::common::event::DetectionEvent;
 use crate::domain::detection::flow_observation::FlowObservation;
 use crate::domain::detection::log::DetectionLog;
 
+/// Detector state lives here; window, threshold and tracking-cap parameters are read from the
+/// current configuration on every observation and cleanup, so changes apply without a restart.
 pub struct CorrelationEngine {
     botnet: BotnetDetector,
     scan: ScanDetector,
     lateral: LateralMovementDetector,
+    app_config: Arc<ArcSwap<AppConfig>>,
     alert_rx: broadcast::Receiver<FlowObservation>,
     detection_tx: mpsc::Sender<DetectionEvent>,
-    cleanup_interval_secs: u64,
 }
 
 impl CorrelationEngine {
@@ -31,23 +33,21 @@ impl CorrelationEngine {
         alert_rx: broadcast::Receiver<FlowObservation>,
         detection_tx: mpsc::Sender<DetectionEvent>,
     ) -> Self {
-        let cfg = app_config.load();
-        let correlation = &cfg.correlation;
-        let max_tracked = correlation.max_tracked_entries;
         Self {
-            botnet: BotnetDetector::new(&correlation.botnet, max_tracked),
-            scan: ScanDetector::new(&correlation.scan, max_tracked),
-            lateral: LateralMovementDetector::new(&correlation.lateral, max_tracked),
+            botnet: BotnetDetector::default(),
+            scan: ScanDetector::default(),
+            lateral: LateralMovementDetector::default(),
+            app_config: app_config.clone(),
             alert_rx,
             detection_tx,
-            cleanup_interval_secs: cfg.detection.cleanup_interval_secs,
         }
     }
 
     pub async fn run(mut self) {
         log!(DetectionLog::CorrelationEngineStarted);
 
-        let mut cleanup_interval = interval(Duration::from_secs(self.cleanup_interval_secs));
+        let cleanup_interval_secs = self.app_config.load().detection.cleanup_interval_secs;
+        let mut cleanup_interval = interval(Duration::from_secs(cleanup_interval_secs));
 
         loop {
             tokio::select! {
@@ -66,19 +66,26 @@ impl CorrelationEngine {
     }
 
     fn process_alert(&self, alert: &FlowObservation) {
-        if let Some(event) = self.botnet.process(alert) {
+        let cfg = self.app_config.load();
+        let correlation = &cfg.correlation;
+        if let Some(event) = self.botnet.process(alert, &correlation.botnet) {
             let _ = send_detection_or_log(&self.detection_tx, event);
         }
-        if let Some(event) = self.scan.process(alert) {
+        if let Some(event) = self.scan.process(alert, &correlation.scan) {
             let _ = send_detection_or_log(&self.detection_tx, event);
         }
-        if let Some(event) = self.lateral.process(alert) {
+        if let Some(event) = self.lateral.process(alert, &correlation.lateral) {
             let _ = send_detection_or_log(&self.detection_tx, event);
         }
     }
 
     fn cleanup(&self) {
-        let removed = self.botnet.cleanup() + self.scan.cleanup() + self.lateral.cleanup();
+        let cfg = self.app_config.load();
+        let correlation = &cfg.correlation;
+        let max_tracked = correlation.max_tracked_entries;
+        let removed = self.botnet.cleanup(&correlation.botnet, max_tracked)
+            + self.scan.cleanup(&correlation.scan, max_tracked)
+            + self.lateral.cleanup(&correlation.lateral, max_tracked);
         if removed > 0 {
             log!(DetectionLog::CorrelationCleanup(removed));
         }
