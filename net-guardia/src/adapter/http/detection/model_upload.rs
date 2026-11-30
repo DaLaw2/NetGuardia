@@ -601,6 +601,10 @@ mod tests {
     use std::fs as stdfs;
     use std::time::Duration;
 
+    use actix_multipart::test::create_form_data_payload_and_headers;
+    use actix_web::error::PayloadError;
+    use actix_web::web::Bytes;
+    use futures_util::stream;
     use sha2::{Digest, Sha256};
 
     use super::*;
@@ -665,6 +669,30 @@ mod tests {
         let err = reserve_upload_filename(&mut used, MANIFEST_FILENAME).expect_err("manifest filename is reserved");
 
         assert!(matches!(err, UploadError::FilenameConflict(name) if name == MANIFEST_FILENAME));
+    }
+
+    #[tokio::test]
+    async fn bundle_field_larger_than_parser_buffer_streams_to_disk() {
+        let mut data = b"PK\x03\x04".to_vec();
+        data.resize(1024 * 1024, 0xAB);
+        let (body, headers) = create_form_data_payload_and_headers(
+            FIELD_BUNDLE,
+            Some(BUNDLE_FILENAME.to_string()),
+            None,
+            Bytes::from(data.clone()),
+        );
+        let mut payload = Multipart::new(&headers, stream::once(async move { Ok::<_, PayloadError>(body) }));
+
+        let mut field = payload.try_next().await.unwrap().expect("bundle field");
+        let dest = env::temp_dir().join(format!("nguardia-multipart-test-{}.zip", Uuid::new_v4()));
+        let written = stream_field_to_file(&mut field, &dest, data.len()).await.unwrap();
+        drop(field);
+
+        assert_eq!(written, data.len());
+        assert_eq!(stdfs::read(&dest).unwrap(), data);
+        assert!(payload.try_next().await.unwrap().is_none());
+
+        stdfs::remove_file(&dest).ok();
     }
 
     #[test]
