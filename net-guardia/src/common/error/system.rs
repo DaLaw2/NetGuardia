@@ -46,5 +46,8 @@ traceable! {
 
         #[error("Failed to mark setup as complete: {err}")]
         SetupCompleteFlagFailed => tracing::Level::ERROR,
+
+        #[error("Failed to open system health probes: {err}")]
+        HealthProbeInitFailed => tracing::Level::ERROR,
     }
 }

@@ -6,6 +6,6 @@ pub struct SysinfoBootTimeQuery;
 
 impl BootTimeQuery for SysinfoBootTimeQuery {
     fn boot_time_ns(&self) -> u64 {
-        System::boot_time() * 1_000_000_000
+        System::boot_time().map_or(0, |secs| secs * 1_000_000_000)
     }
 }

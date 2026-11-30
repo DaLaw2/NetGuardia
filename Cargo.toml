@@ -49,20 +49,20 @@ tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry"] }
 
 # ML
-tract-onnx = "0.22.1"
+tract-onnx = "0.23"
 
 # Utilities
-parking_lot = "0.12.5"
+parking_lot = "0.13"
 libc = { version = "0.2.183", default-features = false }
 thiserror = "2.0.18"
 futures-util = "0.3.32"
 crossbeam = "0.8.4"
 
 # System
-sysinfo = "0.39.0"
-maxminddb = "0.28.1"
+sysinfo = "0.40"
+maxminddb = "0.33"
 ipnetwork = "0.21.1"
-lru = "0.18.0"
+lru = "0.19"
 rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
 async-sqlite = { version = "0.5.7", default-features = false, features = ["bundled-sqlcipher"] }
 argon2 = "0.6.0"
