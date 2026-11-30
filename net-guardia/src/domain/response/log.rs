@@ -42,12 +42,6 @@ loggable! {
         #[error("Auto-block cap reached ({current}/{max}), skipping block for IP {ip}")]
         CapReached { current: u32, max: u32, ip: String } => tracing::Level::WARN,
 
-        #[error("Telegram notification sent")]
-        TelegramSent => tracing::Level::INFO,
-
-        #[error("Telegram not configured, skipping send_telegram action")]
-        TelegramNotConfigured => tracing::Level::DEBUG,
-
         #[error("SOAR fallback executed for IP {ip} (no matching playbook)")]
         FallbackExecuted { ip: String } => tracing::Level::INFO,
 
@@ -119,12 +113,6 @@ loggable! {
 
         #[error("SOAR cooldown cleanup: {removed} expired entries removed")]
         CooldownCleanup { removed: u32 } => tracing::Level::DEBUG,
-
-        #[error("Webhook sent to {url} (HTTP {status})")]
-        WebhookSent { url: String, status: u16 } => tracing::Level::INFO,
-
-        #[error("Webhook to {url} failed: {error}")]
-        WebhookFailed { url: String, error: String } => tracing::Level::WARN,
 
         #[error("Condition '{condition_type}' not met for playbook '{name}' (value: {value})")]
         ConditionNotMet { condition_type: String, name: String, value: String } => tracing::Level::DEBUG,

@@ -93,6 +93,7 @@ pub async fn start_response(system: &mut System) -> Result<(), SystemError> {
     let mut threat_rx;
     let readiness;
     let ttl_scheduler;
+    let alert_delivery_worker;
     {
         let runtime = system.runtime_mut()?;
         rate_limit_owner_runner = runtime.response.rate_limit_owner_runner.take();
@@ -100,6 +101,11 @@ pub async fn start_response(system: &mut System) -> Result<(), SystemError> {
         threat_rx = runtime.foundation.channels.threat_tx.subscribe();
         readiness = runtime.foundation.readiness.clone();
         ttl_scheduler = runtime.response.ttl_scheduler.take();
+        alert_delivery_worker = runtime.response.alert_delivery_worker.take();
+    }
+
+    if let Some(worker) = alert_delivery_worker {
+        system.lifecycle.spawn("alert_delivery_worker", worker.run());
     }
 
     match soar_engine.recover_active_blocks().await {

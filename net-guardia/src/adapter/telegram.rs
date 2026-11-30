@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use crate::common::error::notification::NotificationError;
 use crate::common::log::notification::NotificationLog;
 use crate::domain::common::config::AppConfig;
-use crate::domain::common::notification::AlertPayload;
+use crate::domain::notification::alert::AlertPayload;
 use crate::interface::error::Error;
 use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory};
 use crate::interface::system::config_repo::ConfigRepo;
@@ -78,10 +78,7 @@ impl TelegramAdapter {
 
     fn check_rate_limit(&self) -> bool {
         let max_messages = self.rate_limit_max_messages();
-        if max_messages == 0 {
-            return false;
-        }
-        let window_secs = self.rate_limit_window_secs().max(1);
+        let window_secs = self.rate_limit_window_secs();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
