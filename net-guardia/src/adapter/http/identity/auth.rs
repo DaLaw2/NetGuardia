@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn test_dummy_hash_is_valid_argon2() {
-        use argon2::password_hash::PasswordHash;
+        use argon2::PasswordHash;
 
         use crate::core::identity::auth_service::DUMMY_HASH;
         let parsed = PasswordHash::new(DUMMY_HASH);

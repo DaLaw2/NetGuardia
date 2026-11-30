@@ -11,7 +11,8 @@ use crate::interface::error::Error;
 use crate::interface::identity::auth_repo::IdentityAuthRepo;
 use crate::interface::identity::password_hasher::PasswordHasher;
 
-pub const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dW5rbm93bg$QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
+pub const DUMMY_HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$dW5rbm93bi11c2VyLXBhZA$QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
 
 pub struct AuthService {
     db: Arc<dyn IdentityAuthRepo>,
