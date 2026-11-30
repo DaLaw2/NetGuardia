@@ -146,7 +146,6 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        self.acl.validate()?;
         self.correlation.validate()?;
         self.detection.validate()?;
         self.dns_filter.validate()?;

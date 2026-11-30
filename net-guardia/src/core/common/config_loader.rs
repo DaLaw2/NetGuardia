@@ -54,7 +54,6 @@ mod tests {
             .await
             .unwrap();
         db.set_config_value("soar_execution_list_limit", "42").await.unwrap();
-        db.set_config_value("geoip_cache_capacity", "2048").await.unwrap();
 
         let cfg = load_app_config(&db).await.expect("load config");
 
@@ -64,7 +63,6 @@ mod tests {
         assert!(cfg.ml.inference.traffic_logging_mode);
         assert_eq!(cfg.pipeline.ingress, vec!["access_control", "service"]);
         assert_eq!(cfg.soar.execution_list_limit, 42);
-        assert_eq!(cfg.acl.geoip_cache_capacity, 2048);
     }
 
     #[tokio::test]
@@ -94,10 +92,6 @@ mod tests {
         assert_eq!(
             db.get_config_value("pipeline_ingress").await.unwrap(),
             Some("access_control,rate_limit,service".to_string())
-        );
-        assert_eq!(
-            db.get_config_value("geoip_cache_capacity").await.unwrap(),
-            Some("10000".to_string())
         );
     }
 

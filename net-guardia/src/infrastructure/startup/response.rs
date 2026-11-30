@@ -147,7 +147,7 @@ fn build_alert_notifier(foundation: &FoundationRuntime) -> Option<Arc<dyn AlertN
 
 fn build_geoip(app_config: &Arc<ArcSwap<AppConfig>>) -> Option<Arc<dyn GeoLookup>> {
     let acl_cfg = app_config.load().acl.clone();
-    match GeoIpService::with_cache_size(&acl_cfg.geoip_db_path, acl_cfg.geoip_cache_capacity) {
+    match GeoIpService::new(&acl_cfg.geoip_db_path) {
         Ok(svc) => {
             log!(DataPlaneLog::GeoIpInitialized);
             Some(Arc::new(svc))
