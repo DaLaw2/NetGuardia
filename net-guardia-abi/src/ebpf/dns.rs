@@ -69,7 +69,7 @@ pub fn encode_query_name(
         copied = index as u32 + 1;
     }
     scratch.name.len = copied;
-    suffix.encode(&mut scratch.labels, &scratch.name)
+    suffix.encode(&mut scratch.labels, &mut scratch.name)
 }
 
 #[cfg(test)]

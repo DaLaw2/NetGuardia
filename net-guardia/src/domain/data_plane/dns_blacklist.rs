@@ -42,7 +42,7 @@ pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
     let mut suffix = DnsSuffix::zeroed();
     let mut labels = DnsLabelOffsets::zeroed();
     let prefix_len = suffix
-        .encode(&mut labels, &wire)
+        .encode(&mut labels, &mut wire)
         .ok_or_else(|| EbpfError::InvalidDnsDomain(format!("'{domain}' cannot be encoded")))?;
     // Bytes past the prefix are ignored by lookups; zero them so equal domains give equal keys.
     suffix.data[(prefix_len / 8) as usize..].fill(0);
