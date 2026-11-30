@@ -3,7 +3,7 @@ use macros::config_settings;
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
-#[config_settings(section = "health")]
+#[config_settings(section = "observability")]
 #[derive(Debug, Clone)]
 pub struct HealthConfig {
     #[setting(key = "health_cpu_issue_percent", default = "90.0")]

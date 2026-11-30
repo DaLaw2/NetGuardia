@@ -20,7 +20,7 @@ pub struct InferenceConfig {
         restart = true
     )]
     pub min_packets_for_inference: usize,
-    #[setting(section = "ml", key = "ml_min_packets_floor", default = "5", restart = true)]
+    #[setting(section = "inference", key = "ml_min_packets_floor", default = "5", restart = true)]
     pub min_packets_floor: usize,
     #[setting(
         section = "inference",

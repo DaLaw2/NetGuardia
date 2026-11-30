@@ -3,6 +3,7 @@ use crate::domain::common::config::correlation::CorrelationConfig;
 use crate::domain::common::config::detection::{BeaconingConfig, DetectionConfig, FusionConfig};
 use crate::domain::common::config::dns_filter::DnsFilterConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
+use crate::domain::common::config::health::HealthConfig;
 use crate::domain::common::config::http_server::HttpServerConfig;
 use crate::domain::common::config::ml::MlConfig;
 use crate::domain::common::config::ml::circuit_breaker::CircuitBreakerConfig;
@@ -112,7 +113,10 @@ impl ConfigSection {
             Self::Fusion => visit_keys(FusionConfig::API_KEYS, &mut visit),
             Self::Beaconing => visit_keys(BeaconingConfig::API_KEYS, &mut visit),
             Self::Correlation => visit_keys(CorrelationConfig::API_KEYS, &mut visit),
-            Self::Observability => visit_keys(ObservabilityConfig::API_KEYS, &mut visit),
+            Self::Observability => {
+                visit_keys(ObservabilityConfig::API_KEYS, &mut visit);
+                visit_keys(HealthConfig::API_KEYS, &mut visit);
+            }
         }
     }
 }

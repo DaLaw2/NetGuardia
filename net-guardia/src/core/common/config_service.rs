@@ -543,4 +543,21 @@ mod tests {
         assert_eq!(app_config.load().notification.smtp.sender, "sender@example.test");
         assert_eq!(app_config.load().notification.smtp.recipient, "security@example.test");
     }
+
+    #[tokio::test]
+    async fn settings_edited_by_the_shipped_settings_ui_are_accepted_and_applied() {
+        let (service, _db, app_config) = service_with_db().await;
+
+        let body = serde_json::json!({
+            "observability": { "health_cpu_warn_percent": "70" },
+            "inference": { "ml_min_packets_floor": "3" }
+        });
+        service.update_config(&body, "tester").await.expect("ui keys");
+
+        assert_eq!(app_config.load().health.cpu_warn_percent, 70.0);
+        assert_eq!(app_config.load().ml.inference.min_packets_floor, 3);
+        let config = service.get_config().await;
+        assert!(config["observability"].get("health_cpu_warn_percent").is_some());
+        assert!(config["inference"].get("ml_min_packets_floor").is_some());
+    }
 }
