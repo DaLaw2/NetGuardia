@@ -25,9 +25,7 @@ const ICMP_PROTOCOL: u8 = 1;
 const TCP_PROTOCOL: u8 = 6;
 const UDP_PROTOCOL: u8 = 17;
 const DNS_PORT: u16 = 53;
-const HTTPS_PORT: u16 = 443;
 const NTP_PORT: u16 = 123;
-const NTP_MAX_AVG_PACKET_BYTES: u64 = 90;
 const ALERT_THRESHOLD_MULTIPLIER: f32 = 1.2;
 
 pub struct EngineConfig {
@@ -110,18 +108,6 @@ impl Engine {
         self.flow_trace_sink.as_ref().map(|sink| sink.directory())
     }
 
-    fn is_strong_benign(flow_key: &FlowKey, fwd_count: usize, bwd_count: usize, total_bytes: u64) -> bool {
-        match flow_key.protocol {
-            TCP_PROTOCOL if flow_key.dst_port == HTTPS_PORT => fwd_count > 0 && bwd_count > 0,
-            UDP_PROTOCOL if flow_key.dst_port == DNS_PORT => fwd_count + bwd_count <= 4,
-            UDP_PROTOCOL if flow_key.dst_port == NTP_PORT => {
-                let total_pkts = (fwd_count + bwd_count) as u64;
-                total_pkts > 0 && total_bytes / total_pkts <= NTP_MAX_AVG_PACKET_BYTES
-            }
-            _ => false,
-        }
-    }
-
     fn effective_min_packets(flow_key: &FlowKey, global: usize, floor: usize) -> usize {
         let floored = global.max(floor.max(1));
         match flow_key.protocol {
@@ -181,15 +167,8 @@ impl Engine {
                     .get_uninferred_flows(self.batch_size)
                     .into_iter()
                     .filter(|flow| {
-                        let total_packets = flow.packet_count;
-                        total_packets
+                        flow.packet_count
                             >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
-                            && !Self::is_strong_benign(
-                                &flow.flow_key,
-                                flow.fwd_packet_count,
-                                flow.bwd_packet_count,
-                                flow.total_bytes,
-                            )
                     }),
             );
         }
@@ -321,6 +300,8 @@ mod tests {
     use super::*;
     use crate::domain::data_plane::ip_version::IpVersion;
 
+    const HTTPS_PORT: u16 = 443;
+
     fn flow_key(protocol: u8, dst_port: u16) -> FlowKey {
         FlowKey {
             src_ip: [0; 16],
@@ -410,81 +391,5 @@ mod tests {
             Engine::effective_min_packets(&flow_key(TCP_PROTOCOL, HTTPS_PORT), 5, TEST_FLOOR),
             5
         );
-    }
-
-    #[test]
-    fn tls_bidirectional_flow_is_strong_benign() {
-        assert!(Engine::is_strong_benign(
-            &flow_key(TCP_PROTOCOL, HTTPS_PORT),
-            3,
-            2,
-            4096
-        ));
-    }
-
-    #[test]
-    fn tls_unidirectional_flow_is_not_benign() {
-        assert!(!Engine::is_strong_benign(
-            &flow_key(TCP_PROTOCOL, HTTPS_PORT),
-            5,
-            0,
-            200
-        ));
-        assert!(!Engine::is_strong_benign(
-            &flow_key(TCP_PROTOCOL, HTTPS_PORT),
-            0,
-            5,
-            200
-        ));
-    }
-
-    #[test]
-    fn tls_on_non_443_port_is_not_benign() {
-        assert!(!Engine::is_strong_benign(&flow_key(TCP_PROTOCOL, 8443), 3, 2, 4096));
-    }
-
-    #[test]
-    fn dns_small_query_is_strong_benign() {
-        assert!(Engine::is_strong_benign(&flow_key(UDP_PROTOCOL, DNS_PORT), 1, 1, 160));
-        assert!(Engine::is_strong_benign(&flow_key(UDP_PROTOCOL, DNS_PORT), 2, 2, 320));
-    }
-
-    #[test]
-    fn dns_large_burst_is_not_benign() {
-        assert!(!Engine::is_strong_benign(&flow_key(UDP_PROTOCOL, DNS_PORT), 3, 2, 400));
-        assert!(!Engine::is_strong_benign(
-            &flow_key(UDP_PROTOCOL, DNS_PORT),
-            50,
-            50,
-            10_000
-        ));
-    }
-
-    #[test]
-    fn ntp_standard_average_is_strong_benign() {
-        assert!(Engine::is_strong_benign(&flow_key(UDP_PROTOCOL, NTP_PORT), 1, 1, 160));
-    }
-
-    #[test]
-    fn ntp_amplification_is_not_benign() {
-        assert!(!Engine::is_strong_benign(
-            &flow_key(UDP_PROTOCOL, NTP_PORT),
-            1,
-            100,
-            50_000
-        ));
-    }
-
-    #[test]
-    fn empty_flow_does_not_divide_by_zero() {
-        assert!(!Engine::is_strong_benign(&flow_key(UDP_PROTOCOL, NTP_PORT), 0, 0, 0));
-    }
-
-    #[test]
-    fn other_protocols_are_not_strong_benign() {
-        assert!(!Engine::is_strong_benign(&flow_key(ICMP_PROTOCOL, 0), 10, 10, 1024));
-        assert!(!Engine::is_strong_benign(&flow_key(132, 9), 10, 10, 1024));
-        assert!(!Engine::is_strong_benign(&flow_key(UDP_PROTOCOL, 500), 10, 10, 1024));
-        assert!(!Engine::is_strong_benign(&flow_key(TCP_PROTOCOL, 22), 10, 10, 1024));
     }
 }
