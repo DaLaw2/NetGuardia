@@ -81,12 +81,6 @@ loggable! {
         #[error("Model manifest loaded: name='{name}', adapter={adapter}, features={features}, labels={labels}")]
         ManifestLoaded { name: String, adapter: String, features: usize, labels: usize } => tracing::Level::INFO,
 
-        #[error("Model promotion backup cleanup failed for '{path}': {error}")]
-        ModelPromotionBackupCleanupFailed { path: String, error: String } => tracing::Level::WARN,
-
-        #[error("Model promotion rollback failed for '{path}': {error}")]
-        ModelPromotionRollbackFailed { path: String, error: String } => tracing::Level::ERROR,
-
         #[error("Model upload staging cleanup failed for '{path}': {error}")]
         ModelUploadStagingCleanupFailed { path: String, error: String } => tracing::Level::WARN,
 

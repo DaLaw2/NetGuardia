@@ -3,13 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use macros::{log, traceable};
-use uuid::Uuid;
 
 use crate::common::log::audit::AuditLog;
 use crate::core::inference::model_loader::build_adapter;
 use crate::core::inference::runner::Inference;
 use crate::domain::common::config::constants::AUDIT_ACTOR_SECURITY_ADMIN_PREFIX;
-use crate::domain::detection::log::MLLog;
 use crate::domain::detection::manifest::{ModelManifest, preprocessing_sidecar};
 use crate::domain::detection::model_files::{MANIFEST_FILENAME, MODELS_DIR};
 use crate::interface::detection::model_artifact_resolver::ModelArtifactResolver;
@@ -160,7 +158,6 @@ pub async fn validate_and_promote(ctx: &StagedModelPromotion<'_>) -> Result<Mode
     let artifacts = collect_manifest_artifacts(ctx.staging_dir, &models_dir, &manifest)?;
     let before_status = ctx.inference.model_source_status();
 
-    let backup_dir = models_dir.join(format!(".promote-backup-{}", Uuid::new_v4()));
     let before_json = serde_json::to_value(&before_status).map_err(PromoteError::AuditDetailSerialize)?;
     let audit_detail = serde_json::json!({
         "manifest_name": &validation.manifest_name,
@@ -172,13 +169,12 @@ pub async fn validate_and_promote(ctx: &StagedModelPromotion<'_>) -> Result<Mode
     .to_string();
     let audit_actor = format!("{AUDIT_ACTOR_SECURITY_ADMIN_PREFIX}@{}", ctx.actor_username);
 
-    promote_files_atomically_with_required_audit(
+    promote_files_with_required_audit(
         ctx.promotion_store,
         &PromoteFileSet {
             staging_manifest: staging_manifest.clone(),
             artifacts,
             target_manifest: models_dir.join(MANIFEST_FILENAME),
-            backup_dir,
         },
         ctx.audit_repo,
         &audit_actor,
@@ -265,13 +261,11 @@ fn push_artifact(
 ) -> Result<(), PromoteError> {
     validate_manifest_basename(field, file)?;
     if seen.insert(file.to_string()) {
-        let backup_name = format!("artifact-{}-{file}", artifacts.len());
         artifacts.push(PromoteArtifact {
             file: file.to_string(),
             kind: kind.to_string(),
             staged: staging_dir.join(file),
             target: models_dir.join(file),
-            backup_name,
         });
     }
     Ok(())
@@ -296,7 +290,6 @@ pub struct PromoteFileSet {
     pub staging_manifest: PathBuf,
     pub artifacts: Vec<PromoteArtifact>,
     pub target_manifest: PathBuf,
-    pub backup_dir: PathBuf,
 }
 
 pub struct PromoteArtifact {
@@ -304,20 +297,9 @@ pub struct PromoteArtifact {
     pub kind: String,
     pub staged: PathBuf,
     pub target: PathBuf,
-    pub backup_name: String,
 }
 
-#[cfg(test)]
-pub async fn promote_files_atomically(
-    store: &dyn ModelPromotionStore,
-    files: &PromoteFileSet,
-) -> Result<(), PromoteError> {
-    promote_files_with_backups(store, files).await?;
-    cleanup_backup_dir(store, &files.backup_dir).await;
-    Ok(())
-}
-
-async fn promote_files_atomically_with_required_audit(
+async fn promote_files_with_required_audit(
     store: &dyn ModelPromotionStore,
     files: &PromoteFileSet,
     audit_repo: &dyn AuditRepo,
@@ -329,152 +311,16 @@ async fn promote_files_atomically_with_required_audit(
         .await
         .map_err(PromoteError::AuditWrite)?;
 
-    let backups = promote_files_with_backups(store, files).await?;
-    cleanup_backup_dir(store, &files.backup_dir).await;
-    drop(backups);
-    Ok(())
-}
-
-async fn promote_files_with_backups(
-    store: &dyn ModelPromotionStore,
-    files: &PromoteFileSet,
-) -> Result<PromoteBackups, PromoteError> {
-    store
-        .create_dir_all(&files.backup_dir)
-        .await
-        .map_err(|e| PromoteError::PromoteIo("create promote backup dir", e))?;
-
-    let backups = PromoteBackups {
-        manifest: backup_existing(store, &files.target_manifest, &files.backup_dir, "manifest.yaml").await?,
-        artifacts: backup_existing_artifacts(store, files).await?,
-    };
-
-    let result = async {
-        for artifact in &files.artifacts {
-            move_file(
-                store,
-                &artifact.staged,
-                &artifact.target,
-                format!("rename {} into models/", artifact.file),
-            )
-            .await?;
-        }
-        move_file(
-            store,
-            &files.staging_manifest,
-            &files.target_manifest,
-            "rename manifest into models/",
-        )
-        .await
-    }
-    .await;
-
-    match result {
-        Ok(()) => Ok(backups),
-        Err(err) => {
-            rollback_promote(store, files, backups).await;
-            cleanup_backup_dir(store, &files.backup_dir).await;
-            Err(err)
-        }
-    }
-}
-
-struct PromoteBackups {
-    manifest: Option<PathBuf>,
-    artifacts: Vec<(PathBuf, Option<PathBuf>)>,
-}
-
-async fn backup_existing_artifacts(
-    store: &dyn ModelPromotionStore,
-    files: &PromoteFileSet,
-) -> Result<Vec<(PathBuf, Option<PathBuf>)>, PromoteError> {
-    let mut backups = Vec::with_capacity(files.artifacts.len());
     for artifact in &files.artifacts {
-        let backup = backup_existing(store, &artifact.target, &files.backup_dir, &artifact.backup_name).await?;
-        backups.push((artifact.target.clone(), backup));
+        store
+            .rename(&artifact.staged, &artifact.target)
+            .await
+            .map_err(|e| PromoteError::PromoteIo(format!("rename {} into models/", artifact.file), e))?;
     }
-    Ok(backups)
-}
-
-async fn backup_existing(
-    store: &dyn ModelPromotionStore,
-    target: &Path,
-    backup_dir: &Path,
-    backup_name: &str,
-) -> Result<Option<PathBuf>, PromoteError> {
-    if !store
-        .exists(target)
-        .await
-        .map_err(|e| PromoteError::PromoteIo(format!("check existing target {}", target.display()), e))?
-    {
-        return Ok(None);
-    }
-    let backup = backup_dir.join(backup_name);
     store
-        .rename(target, &backup)
+        .rename(&files.staging_manifest, &files.target_manifest)
         .await
-        .map_err(|e| PromoteError::PromoteIo(format!("backup existing target {}", target.display()), e))?;
-    Ok(Some(backup))
-}
-
-async fn move_file(
-    store: &dyn ModelPromotionStore,
-    src: &Path,
-    dst: &Path,
-    op: impl Into<String>,
-) -> Result<(), PromoteError> {
-    store.rename(src, dst).await.map_err(|e| PromoteError::PromoteIo(op, e))
-}
-
-async fn rollback_promote(store: &dyn ModelPromotionStore, files: &PromoteFileSet, backups: PromoteBackups) {
-    remove_if_exists(store, &files.target_manifest).await;
-    for artifact in &files.artifacts {
-        remove_if_exists(store, &artifact.target).await;
-    }
-    restore_backup(store, backups.manifest, &files.target_manifest).await;
-    for (target, backup) in backups.artifacts {
-        restore_backup(store, backup, &target).await;
-    }
-}
-
-async fn remove_if_exists(store: &dyn ModelPromotionStore, path: &Path) {
-    match store.exists(path).await {
-        Ok(true) => {
-            if let Err(err) = store.remove_file(path).await {
-                log!(MLLog::ModelPromotionRollbackFailed(
-                    path.display().to_string(),
-                    err.to_string()
-                ));
-            }
-        }
-        Ok(false) => {}
-        Err(err) => {
-            log!(MLLog::ModelPromotionRollbackFailed(
-                path.display().to_string(),
-                format!("check exists: {err}")
-            ));
-        }
-    }
-}
-
-async fn restore_backup(store: &dyn ModelPromotionStore, backup: Option<PathBuf>, target: &Path) {
-    if let Some(backup) = backup
-        && let Err(err) = store.rename(&backup, target).await
-    {
-        log!(MLLog::ModelPromotionRollbackFailed(
-            target.display().to_string(),
-            format!("restore backup {}: {err}", backup.display())
-        ));
-    }
-}
-
-async fn cleanup_backup_dir(store: &dyn ModelPromotionStore, backup_dir: &Path) {
-    if let Err(err) = store.remove_dir_all(backup_dir).await {
-        log!(MLLog::ModelPromotionBackupCleanupFailed(
-            backup_dir.display().to_string(),
-            err.to_string()
-        ));
-    }
+        .map_err(|e| PromoteError::PromoteIo("rename manifest into models/", e))
 }
 
 traceable! {
@@ -564,7 +410,6 @@ mod tests {
         let tmp = scratch_dir("audit-rollback");
         let staging = tmp.join("staging");
         let models = tmp.join("models");
-        let backup = models.join(".promote-backup-test");
         fs::create_dir_all(&staging).unwrap();
         fs::create_dir_all(&models).unwrap();
 
@@ -579,7 +424,7 @@ mod tests {
         fs::write(&target_onnx, b"old onnx").unwrap();
 
         let store = FsModelPromotionStore;
-        let err = promote_files_atomically_with_required_audit(
+        let err = promote_files_with_required_audit(
             &store,
             &PromoteFileSet {
                 staging_manifest: staging_manifest.clone(),
@@ -588,10 +433,8 @@ mod tests {
                     kind: "onnx".to_string(),
                     staged: staged_onnx.clone(),
                     target: target_onnx.clone(),
-                    backup_name: "artifact-0-model.onnx".to_string(),
                 }],
                 target_manifest: target_manifest.clone(),
-                backup_dir: backup.clone(),
             },
             &FailingAuditRepo,
             "security_admin@example",
@@ -605,7 +448,6 @@ mod tests {
         assert_eq!(fs::read(&target_onnx).unwrap(), b"old onnx");
         assert!(staging_manifest.exists());
         assert!(staged_onnx.exists());
-        assert!(!backup.exists());
         fs::remove_dir_all(&tmp).ok();
     }
 }

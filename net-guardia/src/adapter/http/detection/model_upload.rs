@@ -603,7 +603,6 @@ mod tests {
 
     use super::*;
     use crate::adapter::model_promotion_store::FsModelPromotionStore;
-    use crate::core::inference::model_promotion::{PromoteArtifact, PromoteFileSet, promote_files_atomically};
     use crate::infrastructure::staging_cleanup::clean_staging_orphans;
     use crate::interface::detection::model_promotion_store::ModelPromotionStore;
 
@@ -765,64 +764,6 @@ mod tests {
     fn promote_error_audit_detail_serialize_maps_to_500() {
         let resp = promote_error_response(PromoteError::AuditDetailSerialize("status"));
         assert_eq!(resp.status().as_u16(), 500);
-    }
-
-    #[tokio::test]
-    async fn promote_files_rolls_back_active_files_when_sidecar_move_fails() {
-        let tmp = env::temp_dir().join(format!("nguardia-promote-rollback-{}", Uuid::new_v4()));
-        let staging = tmp.join("staging");
-        let models = tmp.join("models");
-        let backup = models.join(".promote-backup-test");
-        fs::create_dir_all(&staging).await.unwrap();
-        fs::create_dir_all(&models).await.unwrap();
-
-        let staging_manifest = staging.join(MANIFEST_FILENAME);
-        let staged_onnx = staging.join("model.onnx");
-        let missing_sidecar = staging.join("missing-scaler.json");
-        let target_manifest = models.join(MANIFEST_FILENAME);
-        let target_onnx = models.join("model.onnx");
-        let target_sidecar = models.join("scaler.json");
-
-        fs::write(&staging_manifest, b"new manifest").await.unwrap();
-        fs::write(&staged_onnx, b"new onnx").await.unwrap();
-        fs::write(&target_manifest, b"old manifest").await.unwrap();
-        fs::write(&target_onnx, b"old onnx").await.unwrap();
-        fs::write(&target_sidecar, b"old sidecar").await.unwrap();
-
-        let store = FsModelPromotionStore;
-        let err = promote_files_atomically(
-            &store,
-            &PromoteFileSet {
-                staging_manifest: staging_manifest.clone(),
-                artifacts: vec![
-                    PromoteArtifact {
-                        file: "model.onnx".to_string(),
-                        kind: "onnx".to_string(),
-                        staged: staged_onnx,
-                        target: target_onnx.clone(),
-                        backup_name: "artifact-0-model.onnx".to_string(),
-                    },
-                    PromoteArtifact {
-                        file: "scaler.json".to_string(),
-                        kind: "sidecar".to_string(),
-                        staged: missing_sidecar,
-                        target: target_sidecar.clone(),
-                        backup_name: "artifact-1-scaler.json".to_string(),
-                    },
-                ],
-                target_manifest: target_manifest.clone(),
-                backup_dir: backup,
-            },
-        )
-        .await
-        .expect_err("missing sidecar should fail promote");
-
-        assert!(matches!(err, PromoteError::PromoteIo { .. }));
-        assert_eq!(fs::read(&target_manifest).await.unwrap(), b"old manifest");
-        assert_eq!(fs::read(&target_onnx).await.unwrap(), b"old onnx");
-        assert_eq!(fs::read(&target_sidecar).await.unwrap(), b"old sidecar");
-
-        fs::remove_dir_all(&tmp).await.ok();
     }
 
     #[test]
