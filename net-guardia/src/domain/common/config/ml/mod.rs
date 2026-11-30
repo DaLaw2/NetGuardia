@@ -3,14 +3,12 @@ use macros::config_settings;
 use crate::common::error::Error;
 use crate::domain::common::config::{ConfigValues, require_config_field};
 
-pub mod circuit_breaker;
 pub mod drift;
 pub mod flow;
 pub mod flow_trace;
 pub mod inference;
 pub mod model_upload;
 
-use circuit_breaker::CircuitBreakerConfig;
 use drift::DriftConfig;
 use flow::FlowConfig;
 use flow_trace::FlowTraceConfig;
@@ -29,8 +27,6 @@ pub struct MlConfig {
     #[setting(flatten)]
     pub drift: DriftConfig,
     #[setting(flatten)]
-    pub circuit_breaker: CircuitBreakerConfig,
-    #[setting(flatten)]
     pub flow_trace: FlowTraceConfig,
     #[setting(flatten)]
     pub model_upload: ModelUploadConfig,
@@ -44,7 +40,6 @@ impl MlConfig {
         self.inference.validate()?;
         self.flow.validate()?;
         self.drift.validate()?;
-        self.circuit_breaker.validate()?;
         self.flow_trace.validate()?;
         self.model_upload.validate()
     }

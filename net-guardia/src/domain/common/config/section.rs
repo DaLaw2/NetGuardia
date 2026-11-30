@@ -5,7 +5,6 @@ use crate::domain::common::config::dns_filter::DnsFilterConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
 use crate::domain::common::config::http_server::HttpServerConfig;
 use crate::domain::common::config::ml::MlConfig;
-use crate::domain::common::config::ml::circuit_breaker::CircuitBreakerConfig;
 use crate::domain::common::config::ml::drift::DriftConfig;
 use crate::domain::common::config::ml::flow::FlowConfig;
 use crate::domain::common::config::ml::flow_trace::FlowTraceConfig;
@@ -99,7 +98,6 @@ impl ConfigSection {
                 visit_keys(InferenceConfig::ML_KEYS, &mut visit);
                 visit_keys(DriftConfig::API_KEYS, &mut visit);
                 visit_keys(MlConfig::ML_KEYS, &mut visit);
-                visit_keys(CircuitBreakerConfig::API_KEYS, &mut visit);
                 visit_keys(FlowConfig::API_KEYS, &mut visit);
             }
             Self::FlowTrace => visit_keys(FlowTraceConfig::API_KEYS, &mut visit),

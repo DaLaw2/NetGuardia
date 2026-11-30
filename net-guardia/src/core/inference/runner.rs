@@ -2,14 +2,12 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, HashMap};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use arc_swap::ArcSwap;
 use macros::log;
 
 use crate::core::inference::model_adapter::{MLModelAdapter, ModelSourceState, PipelineStageAdapter};
-use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::DetectionSource;
 use crate::domain::detection::attack_type::{CanonicalAttackType, translate};
 use crate::domain::detection::error::MLError;
@@ -27,42 +25,20 @@ use crate::interface::detection::model_runtime::RuntimeTensor;
 pub struct Inference {
     state: ArcSwap<ModelSourceState>,
     pub config: Arc<MLInferenceConfig>,
-    app_config: Arc<ArcSwap<AppConfig>>,
     qps_recent: AtomicU32,
-    cb_phase: AtomicU8,
-    cb_failure_count: AtomicU32,
-    cb_window_start_secs: AtomicU64,
-    cb_open_since_secs: AtomicU64,
 }
 
-const CB_CLOSED: u8 = 0;
-const CB_OPEN: u8 = 1;
-const CB_HALF_OPEN: u8 = 2;
-
 impl Inference {
-    pub fn new(
-        initial_state: ModelSourceState,
-        config: Arc<MLInferenceConfig>,
-        app_config: Arc<ArcSwap<AppConfig>>,
-    ) -> Self {
+    pub fn new(initial_state: ModelSourceState, config: Arc<MLInferenceConfig>) -> Self {
         Self {
             state: ArcSwap::from_pointee(initial_state),
             config,
-            app_config,
             qps_recent: AtomicU32::new(0),
-            cb_phase: AtomicU8::new(CB_CLOSED),
-            cb_failure_count: AtomicU32::new(0),
-            cb_window_start_secs: AtomicU64::new(0),
-            cb_open_since_secs: AtomicU64::new(0),
         }
     }
 
     pub fn swap_state(&self, new_state: ModelSourceState) {
-        let new_is_active = new_state.is_active();
         self.state.store(Arc::new(new_state));
-        if new_is_active {
-            self.record_success();
-        }
     }
 
     pub fn model_source_state(&self) -> ModelSourceState {
@@ -99,10 +75,6 @@ impl Inference {
     }
 
     pub fn infer_batch(&self, flows: &[FlowSnapshot]) -> Vec<DetectionResult> {
-        if self.is_circuit_open() {
-            return Vec::new();
-        }
-
         let guard = self.state.load();
         let adapter = match guard.as_ref() {
             ModelSourceState::Active { adapter, .. } => adapter,
@@ -112,16 +84,12 @@ impl Inference {
         };
 
         match panic::catch_unwind(AssertUnwindSafe(|| self.infer_batch_inner(adapter, flows))) {
-            Ok(results) => {
-                self.record_success();
-                results
-            }
+            Ok(results) => results,
             Err(_) => {
                 log!(MLLog::InferenceFailed(
                     "ONNX".to_string(),
                     "batch inference panicked (caught)".to_string(),
                 ));
-                self.record_failure();
                 Vec::new()
             }
         }
@@ -159,7 +127,6 @@ impl Inference {
                 Ok(rows) => rows,
                 Err(err) => {
                     log!(MLLog::InferenceFailed(stage.id.clone(), err.to_string()));
-                    self.record_failure();
                     return Vec::new();
                 }
             };
@@ -180,7 +147,6 @@ impl Inference {
                     Ok(tensors) => tensors,
                     Err(err) => {
                         log!(MLLog::InferenceFailed(stage.id.clone(), err.to_string()));
-                        self.record_failure();
                         return Vec::new();
                     }
                 };
@@ -381,88 +347,6 @@ impl Inference {
     pub fn record_tick_qps(&self, flows_per_second: f32) {
         self.qps_recent
             .store(flows_per_second.max(0.0) as u32, Ordering::Relaxed);
-    }
-
-    fn now_secs() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
-    }
-
-    fn is_circuit_open(&self) -> bool {
-        let phase = self.cb_phase.load(Ordering::Acquire);
-        match phase {
-            CB_OPEN => {
-                let cooldown = self.app_config.load().ml.circuit_breaker.cooldown_secs;
-                let since_secs = self.cb_open_since_secs.load(Ordering::Acquire);
-                let elapsed = Self::now_secs().saturating_sub(since_secs);
-                if elapsed >= cooldown {
-                    if self
-                        .cb_phase
-                        .compare_exchange(CB_OPEN, CB_HALF_OPEN, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                    {
-                        log!(MLLog::CircuitBreakerReset(cooldown));
-                    }
-                    return false;
-                }
-                true
-            }
-            CB_HALF_OPEN => true,
-            _ => false,
-        }
-    }
-
-    fn record_success(&self) {
-        self.cb_phase.store(CB_CLOSED, Ordering::Release);
-        self.cb_failure_count.store(0, Ordering::Release);
-        self.cb_window_start_secs.store(0, Ordering::Release);
-    }
-
-    fn record_failure(&self) {
-        let now = Self::now_secs();
-        let cfg = self.app_config.load();
-        let window_secs = cfg.ml.circuit_breaker.window_secs;
-        let threshold = cfg.ml.circuit_breaker.threshold;
-
-        let phase = self.cb_phase.load(Ordering::Acquire);
-        match phase {
-            CB_OPEN => return,
-            CB_HALF_OPEN => {
-                if self
-                    .cb_phase
-                    .compare_exchange(CB_HALF_OPEN, CB_OPEN, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                {
-                    self.cb_open_since_secs.store(now, Ordering::Release);
-                    self.cb_failure_count.store(threshold.max(1), Ordering::Release);
-                    self.cb_window_start_secs.store(now, Ordering::Release);
-                    log!(MLLog::CircuitBreakerOpen(threshold.max(1), window_secs));
-                }
-                return;
-            }
-            _ => {}
-        }
-
-        let window_start = self.cb_window_start_secs.load(Ordering::Acquire);
-        if window_start == 0 || now.saturating_sub(window_start) > window_secs {
-            self.cb_window_start_secs.store(now, Ordering::Release);
-            self.cb_failure_count.store(1, Ordering::Release);
-        } else {
-            self.cb_failure_count.fetch_add(1, Ordering::AcqRel);
-        }
-
-        let count = self.cb_failure_count.load(Ordering::Acquire);
-        if count >= threshold
-            && self
-                .cb_phase
-                .compare_exchange(CB_CLOSED, CB_OPEN, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            self.cb_open_since_secs.store(now, Ordering::Release);
-            log!(MLLog::CircuitBreakerOpen(count, window_secs));
-        }
     }
 }
 
@@ -847,11 +731,7 @@ mod tests {
                 quantiles: vec![0.0, 100.0],
             },
         );
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(config),
-            Arc::new(ArcSwap::from_pointee(AppConfig::defaults())),
-        );
+        let inference = Inference::new(ModelSourceState::Dormant, Arc::new(config));
 
         let steps = [
             PreprocessingStep::StandardScaler {
@@ -874,61 +754,6 @@ mod tests {
         });
 
         assert_eq!(value.expect("preprocess"), 100.0);
-    }
-
-    #[test]
-    fn first_failure_opens_circuit_when_threshold_is_one() {
-        let mut app_config = AppConfig::defaults();
-        app_config.ml.circuit_breaker.threshold = 1;
-        app_config.ml.circuit_breaker.cooldown_secs = 60;
-
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(app_config)),
-        );
-
-        inference.record_failure();
-
-        assert!(inference.is_circuit_open());
-    }
-
-    #[test]
-    fn cooldown_allows_only_one_half_open_trial() {
-        let mut app_config = AppConfig::defaults();
-        app_config.ml.circuit_breaker.threshold = 1;
-        app_config.ml.circuit_breaker.cooldown_secs = 0;
-
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(app_config)),
-        );
-
-        inference.record_failure();
-
-        assert!(!inference.is_circuit_open());
-        assert!(inference.is_circuit_open());
-    }
-
-    #[test]
-    fn half_open_failure_reopens_circuit() {
-        let mut app_config = AppConfig::defaults();
-        app_config.ml.circuit_breaker.threshold = 1;
-        app_config.ml.circuit_breaker.cooldown_secs = 0;
-
-        let inference = Inference::new(
-            ModelSourceState::Dormant,
-            Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(app_config)),
-        );
-
-        inference.record_failure();
-        assert!(!inference.is_circuit_open());
-        inference.record_failure();
-
-        assert!(!inference.is_circuit_open());
-        assert!(inference.is_circuit_open());
     }
 
     fn test_inference_config() -> MLInferenceConfig {

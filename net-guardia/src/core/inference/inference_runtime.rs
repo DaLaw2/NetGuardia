@@ -105,11 +105,7 @@ impl InferenceRuntime {
             }
         };
 
-        let ml_inference = Arc::new(Inference::new(
-            initial_state,
-            inference_config.clone(),
-            app_config.clone(),
-        ));
+        let ml_inference = Arc::new(Inference::new(initial_state, inference_config.clone()));
         let ml_alert = Arc::new(MLAlert::new(config.ml.alert_channel_capacity));
 
         let traffic_logger = if config.ml.inference.traffic_logging_mode {
