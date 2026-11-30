@@ -154,7 +154,6 @@ impl From<SetupRequest> for CompleteSetupInput {
 
 fn setup_error_response(e: Error) -> HttpResponse {
     match &e {
-        Error::System(SystemError::SetupAlreadyComplete) => conflict(e),
         Error::System(SystemError::InvalidSetupInput { .. }) => bad_request(e),
         _ => internal_error(format!("Failed to complete setup: {}", e)),
     }
