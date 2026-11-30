@@ -162,7 +162,133 @@ async fn restart(auth: AuthClaims, handle: web::Data<dyn SystemCommandPort>) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use actix_web::dev::Service;
+    use actix_web::test as actix_test;
+    use actix_web::{App, HttpMessage};
+    use arc_swap::ArcSwap;
+
     use super::*;
+    use crate::adapter::persistence::Database;
+    use crate::adapter::sealed_config_store::SealedConfigStore;
+    use crate::adapter::secret_store::SecretStore;
+    use crate::core::common::config_loader::load_app_config;
+    use crate::domain::common::event::AuditEvent;
+    use crate::domain::identity::auth::Claims;
+    use crate::domain::notification::credentials::SMTP_PASSWORD_SECRET;
+    use crate::interface::system::config_repo::{ConfigRepo, SettingsChange, SettingsStore};
+    use crate::interface::system::secret_store::SecretStorePort;
+
+    #[derive(Default)]
+    struct RecordingCommands {
+        restarted: AtomicBool,
+    }
+
+    impl SystemCommandPort for RecordingCommands {
+        fn trigger_shutdown(&self) -> bool {
+            true
+        }
+
+        fn trigger_restart(&self) -> bool {
+            self.restarted.store(true, Ordering::SeqCst);
+            true
+        }
+    }
+
+    /// Builds the PUT body the settings UI would send if every value it received from GET were
+    /// submitted unchanged: one object per section, every value as a string.
+    fn ui_body_from_get(config: &serde_json::Value) -> serde_json::Value {
+        let mut body = serde_json::Map::new();
+        for (section, entries) in config.as_object().expect("config object") {
+            let mut section_body = serde_json::Map::new();
+            for (key, value) in entries.as_object().expect("section object") {
+                let text = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                section_body.insert(key.clone(), serde_json::Value::String(text));
+            }
+            body.insert(section.clone(), section_body.into());
+        }
+        body.into()
+    }
+
+    #[actix_web::test]
+    async fn echoing_the_full_get_response_back_changes_nothing() {
+        let db = Arc::new(Database::new(":memory:").await.expect("database"));
+        let sealer = Arc::new(SecretStore::new(db.clone()));
+        let store = Arc::new(SealedConfigStore::new(db.clone(), sealer.clone()));
+        store
+            .save_settings(SettingsChange {
+                values: Vec::new(),
+                secrets: vec![(SMTP_PASSWORD_SECRET.to_string(), "stored-password".to_string())],
+                audit: AuditEvent {
+                    actor: "seed".to_string(),
+                    action: "seed".to_string(),
+                    detail: "{}".to_string(),
+                },
+            })
+            .await
+            .expect("seed secret");
+        let app_config = Arc::new(ArcSwap::from_pointee(
+            load_app_config(db.as_ref()).await.expect("initial config"),
+        ));
+        let service = Arc::new(ConfigService::new(
+            db.clone() as Arc<dyn ConfigRepo>,
+            store,
+            app_config.clone(),
+        ));
+        let commands = Arc::new(RecordingCommands::default());
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(web::Data::from(service))
+                .app_data(web::Data::from(commands.clone() as Arc<dyn SystemCommandPort>))
+                .wrap_fn(|req, srv| {
+                    req.extensions_mut().insert(Claims {
+                        sub: 1,
+                        username: "admin".to_string(),
+                        role: "admin".to_string(),
+                        permissions: Vec::new(),
+                    });
+                    srv.call(req)
+                })
+                .service(initialize()),
+        )
+        .await;
+        let before = app_config.load().setting_values();
+
+        let get = actix_test::TestRequest::get().uri("/system/config").to_request();
+        let config: serde_json::Value = actix_test::call_and_read_body_json(&app, get).await;
+        let mut body = ui_body_from_get(&config);
+        body["smtp"]["smtp_password"] = serde_json::Value::String(String::new());
+
+        let put = actix_test::TestRequest::put()
+            .uri("/system/config")
+            .set_json(&body)
+            .to_request();
+        let response = actix_test::call_service(&app, put).await;
+        let status = response.status();
+        let response: serde_json::Value = actix_test::read_body_json(response).await;
+
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["restart_required"], serde_json::json!([]));
+        assert!(!commands.restarted.load(Ordering::SeqCst));
+        assert_eq!(app_config.load().setting_values(), before);
+        let get = actix_test::TestRequest::get().uri("/system/config").to_request();
+        let after: serde_json::Value = actix_test::call_and_read_body_json(&app, get).await;
+        assert_eq!(after, config);
+        assert_eq!(
+            sealer
+                .get_secret(SMTP_PASSWORD_SECRET)
+                .await
+                .expect("secret")
+                .as_deref(),
+            Some("stored-password")
+        );
+        assert!(config["smtp"].get("smtp_password").is_none());
+    }
 
     #[test]
     fn session_expiry_update_does_not_require_http_restart() {
