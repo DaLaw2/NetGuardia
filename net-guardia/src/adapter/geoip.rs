@@ -82,3 +82,49 @@ impl GeoLookup for GeoIpService {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const DBIP_CITY_LITE: &str = "static/geo/dbip-city-lite.mmdb";
+
+    fn service() -> Option<GeoIpService> {
+        let path = PathBuf::from(DBIP_CITY_LITE);
+        if !path.exists() {
+            eprintln!("skipping: {DBIP_CITY_LITE} absent");
+            return None;
+        }
+        Some(GeoIpService::with_cache_size(path, 16).unwrap())
+    }
+
+    #[tokio::test]
+    async fn resolves_country_city_and_location_for_public_ipv4() {
+        let Some(service) = service() else { return };
+
+        let location = service.lookup("140.112.1.1".parse().unwrap()).await.unwrap();
+
+        assert_eq!(location.country_code.as_deref(), Some("TW"));
+        assert_eq!(location.country.as_deref(), Some("Taiwan"));
+        assert!(location.city.is_some());
+        assert!(location.latitude.is_some() && location.longitude.is_some());
+    }
+
+    #[tokio::test]
+    async fn resolves_country_for_public_ipv6() {
+        let Some(service) = service() else { return };
+
+        let location = service.lookup("2001:4860:4860::8888".parse().unwrap()).await.unwrap();
+
+        assert!(location.country_code.is_some());
+    }
+
+    #[tokio::test]
+    async fn returns_none_for_unrouted_address() {
+        let Some(service) = service() else { return };
+
+        assert!(service.lookup("203.0.113.5".parse().unwrap()).await.is_none());
+    }
+}

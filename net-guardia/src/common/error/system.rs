@@ -66,5 +66,8 @@ traceable! {
         #[no_source]
         #[error("Critical subsystem '{name}' stopped unexpectedly")]
         SubsystemFailed { name: String } => tracing::Level::ERROR,
+
+        #[error("Failed to open system health probes: {err}")]
+        HealthProbeInitFailed => tracing::Level::ERROR,
     }
 }
