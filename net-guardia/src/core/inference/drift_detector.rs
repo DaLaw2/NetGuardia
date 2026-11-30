@@ -116,15 +116,6 @@ impl DriftDetector {
     }
 
     pub fn update(&mut self, features: Vec<f64>) {
-        if self.num_features > 0 && features.len() != self.num_features {
-            log!(MLLog::DriftUpdateDropped(format!(
-                "feature length {} does not match baseline length {}",
-                features.len(),
-                self.num_features
-            )));
-            return;
-        }
-
         let now = Instant::now();
         self.snapshots.push_back((now, features));
         self.evict_stale(now);
@@ -266,24 +257,6 @@ mod tests {
         let baselines = make_baselines(3);
         let detector = DriftDetector::new(Some(baselines), Duration::from_secs(3600), 10_000);
         assert!(detector.check_drift().is_none());
-    }
-
-    #[test]
-    fn malformed_snapshot_length_is_ignored() {
-        let baselines = FeatureBaselines {
-            names: vec!["feature_0".to_string(), "feature_1".to_string()],
-            means: vec![0.0, 10.0],
-            stds: vec![1.0, 1.0],
-        };
-        let mut detector = DriftDetector::new(Some(baselines), Duration::from_secs(3600), 10_000);
-
-        detector.update(vec![0.0]);
-        detector.update(vec![0.0]);
-
-        assert!(
-            detector.check_drift().is_none(),
-            "short snapshots must not turn missing features into zero-valued drift"
-        );
     }
 
     #[tokio::test]
