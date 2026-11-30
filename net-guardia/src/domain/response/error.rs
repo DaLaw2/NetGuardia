@@ -7,14 +7,6 @@ traceable! {
         CapReached { max_cap: u32 } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Invalid TTL: {ttl_secs}s exceeds maximum of {max_secs}s")]
-        InvalidTtl { ttl_secs: u64, max_secs: u64 } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Invalid TTL: {ttl_secs}s must be greater than 0")]
-        InvalidTtlNonPositive { ttl_secs: u64 } => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Invalid TTL: {ttl_secs}s is too large to schedule safely")]
         TtlTooLarge { ttl_secs: u64 } => tracing::Level::WARN,
 
@@ -28,10 +20,6 @@ traceable! {
         #[no_source]
         #[error("Rate limit config not available for SOAR action")]
         RateLimitUnavailable => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Invalid rate limit factor: {factor} (must be 0.01..=1.0)")]
-        InvalidRateLimitFactor { factor: f64 } => tracing::Level::WARN,
 
         #[no_source]
         #[error("Webhook action missing required parameter: {param}")]

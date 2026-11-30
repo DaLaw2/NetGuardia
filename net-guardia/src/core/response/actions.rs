@@ -1,7 +1,6 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use macros::log;
@@ -20,8 +19,6 @@ use crate::domain::response::outcome::FallbackOutcome;
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
 use crate::interface::data_plane::access_control::AccessControlPort;
 
-const RATE_LIMIT_FACTOR_MIN: f64 = 0.01;
-const RATE_LIMIT_FACTOR_MAX: f64 = 1.0;
 const FALLBACK_PLAYBOOK_ID: i64 = -1;
 
 impl SoarEngine {
@@ -124,10 +121,7 @@ impl SoarEngine {
             .ttl_secs
             .unwrap_or_else(|| self.matcher.config.load().soar.default_block_ttl_secs);
 
-        let soar_cfg = self.matcher.config.load().soar.clone();
-        let max_ttl = soar_cfg.max_ttl_secs;
-        let max_cap = soar_cfg.max_auto_block_cap;
-        validate_action_ttl(ttl_secs, max_ttl)?;
+        let max_cap = self.matcher.config.load().soar.max_auto_block_cap;
         loop {
             let current_count = self.matcher.active_block_count.load(Ordering::SeqCst);
             if current_count >= max_cap {
@@ -188,13 +182,6 @@ impl SoarEngine {
             .params
             .ttl_secs
             .unwrap_or(soar_defaults.default_rate_limit_ttl_secs);
-
-        if !(RATE_LIMIT_FACTOR_MIN..=RATE_LIMIT_FACTOR_MAX).contains(&factor) {
-            Err(SoarError::InvalidRateLimitFactor(factor))?;
-        }
-
-        let max_ttl = self.matcher.config.load().soar.max_ttl_secs;
-        validate_action_ttl(ttl_secs, max_ttl)?;
 
         owner
             .adjust(factor, ttl_secs, event.source_ip.clone(), event.attack_type.clone())
@@ -382,21 +369,6 @@ fn format_diagnostics(diagnostics: &[DetectionDiagnostic]) -> String {
         .join(",")
 }
 
-fn validate_action_ttl(ttl_secs: u64, max_ttl: u64) -> Result<(), Error> {
-    if ttl_secs == 0 {
-        Err(SoarError::InvalidTtlNonPositive(ttl_secs))?;
-    }
-    if ttl_secs > max_ttl {
-        Err(SoarError::InvalidTtl(ttl_secs, max_ttl))?;
-    }
-    let ttl_i64 = i64::try_from(ttl_secs).map_err(|_| SoarError::TtlTooLarge(ttl_secs))?;
-    ChronoDuration::try_seconds(ttl_i64).ok_or(SoarError::TtlTooLarge(ttl_secs))?;
-    if Instant::now().checked_add(Duration::from_secs(ttl_secs)).is_none() {
-        Err(SoarError::TtlTooLarge(ttl_secs))?;
-    }
-    Ok(())
-}
-
 fn block_expiry_string(ttl_secs: u64) -> Result<String, Error> {
     let ttl_i64 = i64::try_from(ttl_secs).map_err(|_| SoarError::TtlTooLarge(ttl_secs))?;
     let ttl = ChronoDuration::try_seconds(ttl_i64).ok_or(SoarError::TtlTooLarge(ttl_secs))?;
@@ -416,37 +388,4 @@ async fn unblock_ip_blocking(access_control: Arc<dyn AccessControlPort>, ip: Str
     spawn_blocking(move || access_control.unblock_ip(&ip))
         .await
         .map_err(|e| SoarError::ActionFailed("unblock_ip", e))?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_action_ttl_rejects_values_above_configured_max() {
-        let err = validate_action_ttl(61, 60).expect_err("ttl above max should fail");
-
-        assert!(err.to_string().contains("exceeds maximum"), "unexpected error: {err}");
-    }
-
-    #[test]
-    fn validate_action_ttl_rejects_zero() {
-        let err = validate_action_ttl(0, 60).expect_err("zero ttl should fail");
-
-        assert!(
-            err.to_string().contains("must be greater than 0"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn validate_action_ttl_rejects_values_too_large_to_schedule() {
-        let ttl = i64::MAX as u64 + 1;
-        let err = validate_action_ttl(ttl, u64::MAX).expect_err("oversized ttl should fail");
-
-        assert!(
-            err.to_string().contains("too large to schedule safely"),
-            "unexpected error: {err}"
-        );
-    }
 }
