@@ -68,7 +68,8 @@ pub async fn start_data_plane(system: &mut System) -> Result<(), SystemError> {
         )
     };
 
-    match ebpf_services.run(packet_sink).await {
+    system.lifecycle.register_all(ebpf_services.start_drop_consumers());
+    match ebpf_services.run_xsk(packet_sink).await {
         Ok(workers) => system.lifecycle.register_all(workers),
         Err(err) => {
             log!(SystemLog::XskBringupFailed(err.to_string()));
@@ -81,8 +82,14 @@ pub async fn start_data_plane(system: &mut System) -> Result<(), SystemError> {
 }
 
 pub fn start_inference(system: &mut System) -> Result<(), SystemError> {
-    let engine = system.runtime()?.detection.inference_runtime.run();
+    let inference_runtime = &system.runtime()?.detection.inference_runtime;
+    let engine = inference_runtime.run();
+    let packet_feed = inference_runtime.start_packet_feed();
     system.lifecycle.register(engine);
+    match packet_feed {
+        Ok(worker) => system.lifecycle.register(worker),
+        Err(err) => log!(err),
+    }
     Ok(())
 }
 

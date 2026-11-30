@@ -10,4 +10,5 @@ pub mod model_lifecycle;
 pub mod model_loader;
 pub mod model_promotion;
 pub mod model_watcher;
+pub mod packet_feed;
 pub mod runner;

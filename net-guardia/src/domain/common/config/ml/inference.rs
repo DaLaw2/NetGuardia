@@ -38,6 +38,15 @@ pub struct InferenceConfig {
     pub aggregator_window_secs: u64,
     #[setting(section = "inference", key = "inference_batch_size", default = "200", restart = true)]
     pub inference_batch_size: usize,
+    /// Packets each forwarding thread may queue for flow tracking before further ones are dropped
+    /// for detection.
+    #[setting(
+        section = "inference",
+        key = "flow_feed_lane_capacity",
+        default = "8192",
+        restart = true
+    )]
+    pub flow_feed_lane_capacity: usize,
     #[setting(
         section = "ml",
         key = "ml_confirmation_window_fraction",
@@ -76,6 +85,7 @@ impl InferenceConfig {
         require_config_field(self.inference_interval_secs > 0, "ml.inference.inference_interval_secs")?;
         require_config_field(self.aggregator_window_secs > 0, "ml.inference.aggregator_window_secs")?;
         require_config_field(self.inference_batch_size > 0, "ml.inference.inference_batch_size")?;
+        require_config_field(self.flow_feed_lane_capacity > 0, "ml.inference.flow_feed_lane_capacity")?;
         require_config_field(
             self.confirmation_window_fraction > 0,
             "ml.inference.confirmation_window_fraction",

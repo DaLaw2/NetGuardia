@@ -13,14 +13,12 @@ use aya::Ebpf;
 use aya::maps::{MapData, XskMap};
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
 use macros::log;
-use net_guardia_abi::define::drop_reason::DROP_REASON_DNS_BLACKLIST;
 use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use parking_lot::Mutex;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use xsk_rs::config::{BindFlags, FrameSize, Interface, LibxdpFlags, QueueSize, SocketConfig, UmemConfig};
 use xsk_rs::{CompQueue, FillQueue, FrameDesc, RxQueue, Socket, TxQueue, Umem};
 
-use crate::adapter::ebpf::drop_monitor::DropMonitor;
 use crate::adapter::ebpf::frame_mirror::FrameMirror;
 use crate::common::error::system::SystemError;
 use crate::common::worker::Worker;
@@ -30,8 +28,7 @@ use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
 use crate::domain::data_plane::packet_parser::parse_packet_at;
-use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
-use crate::interface::data_plane::packet_sink::PacketSink;
+use crate::interface::data_plane::packet_sink::{PacketLane, PacketSink};
 use crate::interface::error::Error;
 
 struct BufferPool {
@@ -103,16 +100,11 @@ impl XskManager {
     /// socket of the queue it arrived on (the kernel drops frames redirected to a socket bound to
     /// any other queue), and a socket forwards to the opposite NIC's socket with the same index,
     /// wrapping when the two NICs expose different queue counts. All sockets feed one shared
-    /// flow table, so a flow whose directions land on different queues is still tracked whole.
+    /// flow table through a per-socket lane that never blocks forwarding, so a flow whose
+    /// directions land on different queues is still tracked whole.
     /// Every worker started is pushed onto `workers` before the next step can fail, so a caller
     /// that gets `Err` can stop and join exactly what was already running.
-    pub fn run(
-        &self,
-        sink: Option<Arc<dyn PacketSink>>,
-        dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-        drop_monitor: Option<Arc<DropMonitor>>,
-        workers: &mut Vec<Worker>,
-    ) -> Result<(), Error> {
+    pub fn run(&self, sink: Option<Arc<dyn PacketSink>>, workers: &mut Vec<Worker>) -> Result<(), Error> {
         if self.ingress_xsk_map.lock().is_none() || self.egress_xsk_map.lock().is_none() {
             return Ok(());
         }
@@ -133,9 +125,7 @@ impl XskManager {
                 queue_id,
                 &network.ingress_ifname,
                 Direction::Ingress,
-                sink.clone(),
-                dns_filter.clone(),
-                drop_monitor.clone(),
+                sink.as_ref().map(|sink| sink.open_lane()),
             )?;
             pair.mirror = Some(mirror.clone());
             self.register(&self.ingress_xsk_map, queue_id, &pair)?;
@@ -150,9 +140,7 @@ impl XskManager {
                 queue_id,
                 &network.egress_ifname,
                 Direction::Egress,
-                sink.clone(),
-                None,
-                drop_monitor.clone(),
+                sink.as_ref().map(|sink| sink.open_lane()),
             )?;
             pair.mirror = Some(mirror.clone());
             self.register(&self.egress_xsk_map, queue_id, &pair)?;
@@ -200,9 +188,7 @@ pub struct XskPair {
     tx: TxQueue,
     rx: RxQueue,
     frame_pool: Vec<FrameDesc>,
-    sink: Option<Arc<dyn PacketSink>>,
-    dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-    drop_monitor: Option<Arc<DropMonitor>>,
+    flow_lane: Option<Box<dyn PacketLane>>,
     mirror: Option<Arc<FrameMirror>>,
     packet_buffer_size: usize,
     buffer_pool_capacity: usize,
@@ -219,9 +205,7 @@ impl XskPair {
         queue_id: u32,
         rx_ifname: &str,
         direction: Direction,
-        sink: Option<Arc<dyn PacketSink>>,
-        dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-        drop_monitor: Option<Arc<DropMonitor>>,
+        flow_lane: Option<Box<dyn PacketLane>>,
     ) -> Result<Self, Error> {
         let ifname_field = match direction {
             Direction::Ingress => "ebpf.ingress_ifname",
@@ -287,9 +271,7 @@ impl XskPair {
             tx,
             rx,
             frame_pool: pool_frames,
-            sink,
-            dns_filter,
-            drop_monitor,
+            flow_lane,
             mirror: None,
             packet_buffer_size: config.packet_buffer_size,
             buffer_pool_capacity: config.buffer_pool_capacity,
@@ -405,18 +387,10 @@ impl XskPair {
                 }
 
                 let raw = &contents[..packet_len];
-                if let Some(ref dns) = self.dns_filter
-                    && dns.is_query_blacklisted(raw)
-                {
-                    if let Some(ref monitor) = self.drop_monitor {
-                        monitor.record_drop_count(DROP_REASON_DNS_BLACKLIST);
-                    }
-                    continue;
-                }
-                if let Some(ref sink) = self.sink
+                if let Some(ref lane) = self.flow_lane
                     && let Some((packet_info, _)) = parse_packet_at(raw, timestamp_us)
                 {
-                    sink.process_packet(packet_info, is_ingress);
+                    lane.push(packet_info, is_ingress);
                 }
                 if let Some(ref mirror) = self.mirror {
                     mirror.mirror(raw);

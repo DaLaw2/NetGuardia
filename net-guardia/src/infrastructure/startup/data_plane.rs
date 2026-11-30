@@ -15,14 +15,12 @@ use tokio::io::unix::AsyncFd;
 
 use crate::adapter::ebpf::EbpfServices;
 use crate::common::log::system::SystemLog;
-use crate::core::data_plane::dns_filter::DnsFilter;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::system::health::EbpfHealth;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
 use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime};
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
-use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 use crate::interface::error::Error;
 
 struct EbpfBuild {
@@ -33,15 +31,13 @@ struct EbpfBuild {
 }
 
 pub fn build_data_plane(foundation: &FoundationRuntime) -> (DataPlaneRuntime, Arc<dyn DnsFilterPort>) {
-    let dns_filter = Arc::new(DnsFilter::new());
-    let dns_query_filter: Arc<dyn DnsQueryFilter> = dns_filter.clone();
-    let dns_filter_port: Arc<dyn DnsFilterPort> = dns_filter;
-    let data_plane = build_ebpf_runtime(foundation, dns_query_filter);
+    let data_plane = build_ebpf_runtime(foundation);
+    let dns_filter_port: Arc<dyn DnsFilterPort> = data_plane.ebpf_services.dns_blacklist.clone();
     (data_plane, dns_filter_port)
 }
 
-fn build_ebpf_runtime(foundation: &FoundationRuntime, dns_query_filter: Arc<dyn DnsQueryFilter>) -> DataPlaneRuntime {
-    match try_build_ebpf(&foundation.app_config, dns_query_filter.clone()) {
+fn build_ebpf_runtime(foundation: &FoundationRuntime) -> DataPlaneRuntime {
+    match try_build_ebpf(&foundation.app_config) {
         Ok(build) => DataPlaneRuntime {
             ingress_ebpf: Some(build.ingress),
             egress_ebpf: Some(build.egress),
@@ -55,19 +51,13 @@ fn build_ebpf_runtime(foundation: &FoundationRuntime, dns_query_filter: Arc<dyn 
                 ingress_ebpf: None,
                 egress_ebpf: None,
                 _ingress_program_array: None,
-                ebpf_services: Arc::new(EbpfServices::unavailable(
-                    foundation.app_config.clone(),
-                    dns_query_filter,
-                )),
+                ebpf_services: Arc::new(EbpfServices::unavailable(foundation.app_config.clone())),
             }
         }
     }
 }
 
-fn try_build_ebpf(
-    app_config: &Arc<ArcSwap<AppConfig>>,
-    dns_query_filter: Arc<dyn DnsQueryFilter>,
-) -> Result<EbpfBuild, Error> {
+fn try_build_ebpf(app_config: &Arc<ArcSwap<AppConfig>>) -> Result<EbpfBuild, Error> {
     let mut ingress = load_ebpf("ingress")?;
     let mut egress = load_ebpf("egress")?;
 
@@ -75,7 +65,7 @@ fn try_build_ebpf(
     let pipeline = configure_ingress_pipeline(&mut ingress, &config.pipeline.ingress)?;
     drop(config);
 
-    let services = EbpfServices::new(app_config.clone(), &mut ingress, &mut egress, dns_query_filter)?;
+    let services = EbpfServices::new(app_config.clone(), &mut ingress, &mut egress)?;
 
     Ok(EbpfBuild {
         ingress,
