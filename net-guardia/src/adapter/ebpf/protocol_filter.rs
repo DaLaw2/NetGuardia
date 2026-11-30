@@ -286,7 +286,8 @@ impl WhiteListControl {
 
     fn set_white_list(&mut self, enabled: bool) -> Result<(), Error> {
         let map = self.map.as_mut().ok_or(EbpfError::NotLoaded)?;
-        map.set(0, u8::from(enabled), 0).map_err(EbpfError::MapOperationError)?;
+        map.set(0, &u8::from(enabled), 0)
+            .map_err(EbpfError::MapOperationError)?;
         Ok(())
     }
 }
@@ -323,7 +324,7 @@ impl<T: NativeConvert + Pod> HttpServiceWrapper<T> {
         let map = self.map.as_mut().ok_or(EbpfError::NotLoaded)?;
         let address = T::from_native(address);
         let ebpf_method = HttpMethod::convert_to_bitmap(http_method);
-        map.insert(address, ebpf_method, 0)
+        map.insert(&address, &ebpf_method, 0)
             .map_err(EbpfError::MapOperationError)?;
         Ok(())
     }
@@ -338,7 +339,7 @@ impl<T: NativeConvert + Pod> HttpServiceWrapper<T> {
                 map.remove(&address).map_err(EbpfError::MapOperationError)?;
             } else {
                 let new_http_method = HttpMethod::convert_to_bitmap(http_method);
-                map.insert(address, new_http_method, 0)
+                map.insert(&address, &new_http_method, 0)
                     .map_err(EbpfError::MapOperationError)?;
             }
             Ok(())
@@ -373,7 +374,7 @@ impl<T: NativeConvert + Pod> EntryMap<T> {
     fn add(&mut self, key: T::Native) -> Result<(), Error> {
         let map = self.map.as_mut().ok_or(EbpfError::NotLoaded)?;
         let key = T::from_native(key);
-        map.insert(key, 0_u8, 0).map_err(EbpfError::MapOperationError)?;
+        map.insert(&key, &0_u8, 0).map_err(EbpfError::MapOperationError)?;
         Ok(())
     }
 

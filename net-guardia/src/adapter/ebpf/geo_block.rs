@@ -206,13 +206,13 @@ impl GeoBlock {
         let mut count = 0u64;
         for &(ip_be, prefix_len) in &v4_entries {
             let key = Key::new(prefix_len, ip_be);
-            if v4_trie.insert(&key, 1u8, 0).is_ok() {
+            if v4_trie.insert(&key, &1u8, 0).is_ok() {
                 count += 1;
             }
         }
         for &(ip_be, prefix_len) in &v6_entries {
             let key = Key::new(prefix_len, ip_be);
-            if v6_trie.insert(&key, 1u8, 0).is_ok() {
+            if v6_trie.insert(&key, &1u8, 0).is_ok() {
                 count += 1;
             }
         }

@@ -1,12 +1,17 @@
+use std::ffi::CString;
+use std::io;
 use std::sync::Arc;
 
+use ::log::Log;
 use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::maps::{Array, MapData, ProgramArray};
-use aya::programs::{Xdp, XdpFlags};
+use aya::programs::{Xdp, XdpMode};
 use aya_log::EbpfLogger;
 use macros::log;
 use net_guardia_abi::define::pipeline::*;
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
 
 use crate::adapter::ebpf::EbpfServices;
 use crate::common::log::system::SystemLog;
@@ -107,7 +112,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
 
     if stages.is_empty() {
         next_stage
-            .set(STAGE_ENTRY, STAGE_TRANSMISSION, 0)
+            .set(STAGE_ENTRY, &STAGE_TRANSMISSION, 0)
             .map_err(EbpfError::MapOperationError)?;
         return Ok(program_array);
     }
@@ -126,7 +131,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
     }
 
     next_stage
-        .set(STAGE_ENTRY, slots[0].1, 0)
+        .set(STAGE_ENTRY, &slots[0].1, 0)
         .map_err(EbpfError::MapOperationError)?;
 
     for i in 0..slots.len() {
@@ -137,7 +142,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
             STAGE_TRANSMISSION
         };
         next_stage
-            .set(stage_id, next_slot, 0)
+            .set(stage_id, &next_slot, 0)
             .map_err(EbpfError::MapOperationError)?;
     }
 
@@ -182,7 +187,8 @@ pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result
     if !already_loaded {
         xdp.load().map_err(EbpfError::LoadProgramFailed)?;
     }
-    match xdp.attach(ifname, XdpFlags::DRV_MODE) {
+    let interface = CString::new(ifname).map_err(|_| EbpfError::InvalidInterfaceName(ifname.to_string()))?;
+    match xdp.attach(&interface, XdpMode::Driver) {
         Ok(_) => {
             log!(EbpfLog::XdpAttachedNative(ifname.to_string()));
             return Ok("drv".to_string());
@@ -191,7 +197,7 @@ pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result
             log!(EbpfLog::XdpDrvModeFailed(ifname.to_string(), drv_err.to_string()));
         }
     }
-    match xdp.attach(ifname, XdpFlags::SKB_MODE) {
+    match xdp.attach(&interface, XdpMode::Skb) {
         Ok(_) => {
             log!(EbpfLog::XdpAttachedSkb(ifname.to_string()));
             Ok("skb".to_string())
@@ -204,7 +210,23 @@ pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result
 }
 
 pub fn aya_log_init(ingress_ebpf: &mut Ebpf, egress_ebpf: &mut Ebpf) -> Result<(), Error> {
-    EbpfLogger::init(ingress_ebpf).map_err(EbpfError::LoggerInitFailed)?;
-    EbpfLogger::init(egress_ebpf).map_err(EbpfError::LoggerInitFailed)?;
+    spawn_log_reader(EbpfLogger::init(ingress_ebpf).map_err(EbpfError::LoggerInitFailed)?)?;
+    spawn_log_reader(EbpfLogger::init(egress_ebpf).map_err(EbpfError::LoggerInitFailed)?)?;
+    Ok(())
+}
+
+/// Keeps the logger alive and drains its ring buffer. The logger owns the log map's FD: dropping
+/// it closes the map before the XDP programs that reference it are loaded, and loading fails.
+fn spawn_log_reader<L: Log + Send + 'static>(logger: EbpfLogger<L>) -> Result<(), EbpfError> {
+    // SAFETY: the logger owns its map FD for as long as the AsyncFd holds it, and flush() only
+    // reads records; it never closes or replaces the descriptor.
+    let mut log_fd = unsafe { AsyncFd::register_with_interest(logger, Interest::READABLE) }
+        .map_err(|err| EbpfError::LoggerRegisterFailed(io::Error::from(err)))?;
+    tokio::spawn(async move {
+        while let Ok(mut guard) = log_fd.readable_mut().await {
+            guard.get_inner_mut().flush();
+            guard.clear_ready();
+        }
+    });
     Ok(())
 }

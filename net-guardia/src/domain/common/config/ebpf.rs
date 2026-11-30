@@ -55,7 +55,7 @@ impl EbpfConfig {
         require_config_field(self.comp_queue_size > 0, "ebpf.comp_queue_size")?;
         require_config_field(self.tx_queue_size > 0, "ebpf.tx_queue_size")?;
         require_config_field(self.rx_queue_size > 0, "ebpf.rx_queue_size")?;
-        require_config_field(self.frame_size > 0, "ebpf.frame_size")?;
+        require_config_field(self.frame_size.is_power_of_two(), "ebpf.frame_size")?;
         require_config_field(self.frame_count > 0, "ebpf.frame_count")?;
         require_config_field(self.packet_buffer_size > 0, "ebpf.packet_buffer_size")?;
         require_config_field(self.buffer_pool_capacity > 0, "ebpf.buffer_pool_capacity")?;
