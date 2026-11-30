@@ -1,8 +1,5 @@
 use std::net::IpAddr;
 
-use crate::domain::data_plane::error::EbpfError;
-use crate::domain::data_plane::ip_version::IpVersion;
-
 pub fn is_private_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -22,25 +19,4 @@ pub fn is_internal_ip(ip_str: &str) -> bool {
         return false;
     };
     is_private_ip(&ip)
-}
-
-pub fn ip_version_from_str(ip: &str) -> Result<IpVersion, EbpfError> {
-    match ip.parse::<IpAddr>() {
-        Ok(IpAddr::V4(_)) => Ok(IpVersion::V4),
-        Ok(IpAddr::V6(_)) => Ok(IpVersion::V6),
-        Err(_) => Err(EbpfError::InvalidIpAddress(ip.to_string())),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ip_version_from_str_rejects_malformed_input() {
-        assert!(matches!(
-            ip_version_from_str("not:valid"),
-            Err(EbpfError::InvalidIpAddress { .. })
-        ));
-    }
 }

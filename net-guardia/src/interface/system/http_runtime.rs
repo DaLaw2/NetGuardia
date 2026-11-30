@@ -16,7 +16,7 @@ pub struct ReadySubsystems {
     pub db_connected: bool,
     pub ml_model_loaded: bool,
     pub soar_engine_running: bool,
-    pub soar_blocks_recovered: bool,
+    pub acl_policy_restored: bool,
     pub ebpf_attached: bool,
 }
 

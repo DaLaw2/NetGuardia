@@ -3,10 +3,10 @@ use std::sync::atomic::AtomicU8;
 
 use arc_swap::ArcSwap;
 
+use crate::core::data_plane::rate_limit_owner::RateLimitOwnerHandle;
 use crate::core::response::matcher::PlaybookMatcher;
-use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
 use crate::domain::common::config::AppConfig;
-use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::data_plane::soar_block::SoarBlockPort;
 use crate::interface::error::Error;
 use crate::interface::response::alert_dispatch::AlertDispatchPort;
 use crate::interface::response::soar::SoarControlRepo;
@@ -17,7 +17,7 @@ mod playbook;
 
 pub struct SoarEngine {
     pub db: Arc<dyn SoarControlRepo>,
-    pub access_control: Arc<dyn AccessControlPort>,
+    pub soar_blocks: Arc<dyn SoarBlockPort>,
     pub matcher: PlaybookMatcher,
     pub alert_dispatch: Arc<dyn AlertDispatchPort>,
     pub rate_limit: Option<RateLimitOwnerHandle>,
@@ -27,7 +27,7 @@ pub struct SoarEngine {
 pub struct SoarEngineDeps {
     pub db: Arc<dyn SoarControlRepo>,
     pub config: Arc<ArcSwap<AppConfig>>,
-    pub access_control: Arc<dyn AccessControlPort>,
+    pub soar_blocks: Arc<dyn SoarBlockPort>,
     pub alert_dispatch: Arc<dyn AlertDispatchPort>,
     pub rate_limit: Option<RateLimitOwnerHandle>,
     pub enforce_level_cache: Arc<AtomicU8>,
@@ -38,7 +38,7 @@ impl SoarEngine {
         let SoarEngineDeps {
             db,
             config,
-            access_control,
+            soar_blocks,
             alert_dispatch,
             rate_limit,
             enforce_level_cache,
@@ -51,7 +51,7 @@ impl SoarEngine {
         let matcher = PlaybookMatcher::new(config, freq_max_keys, freq_max_events_per_key, freq_retention_secs);
         let engine = Self {
             db,
-            access_control,
+            soar_blocks,
             matcher,
             alert_dispatch,
             rate_limit,

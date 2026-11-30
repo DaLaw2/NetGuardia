@@ -45,26 +45,8 @@ loggable! {
         #[error("SOAR fallback executed for IP {ip} (no matching playbook)")]
         FallbackExecuted { ip: String } => tracing::Level::INFO,
 
-        #[error("SOAR recovery: re-applied {count} active block rules to eBPF")]
-        RecoveryComplete { count: usize } => tracing::Level::INFO,
-
-        #[error("Failed to recover block for IP {ip} during startup: {error}")]
-        RecoveryFailed { ip: String, error: String } => tracing::Level::WARN,
-
-        #[error("Block enforcement gap: IP {ip} is persisted in DB but eBPF enforcement failed — block is not active until next successful recovery")]
-        BlockEnforcementGap { ip: String } => tracing::Level::ERROR,
-
-        #[error("Successfully unblocked orphan IP {ip} on retry #{attempt}")]
-        PendingUnblockRecovered { ip: String, attempt: i64 } => tracing::Level::INFO,
-
-        #[error("SOAR adjust_rate_limit: factor={factor}, ttl={ttl_secs}s, trigger=IP {ip} ({attack_type}). {details}")]
-        RateLimitAdjusted { factor: String, ttl_secs: u64, ip: String, attack_type: String, details: String } => tracing::Level::INFO,
-
-        #[error("SOAR rate limit adjustment expired — original rates restored")]
-        RateLimitRestored => tracing::Level::INFO,
-
-        #[error("SOAR rate limit restoration partially failed: {errors}")]
-        RateLimitRestoreFailed { errors: String } => tracing::Level::ERROR,
+        #[error("Failed to release SOAR block for IP {ip}: {error}; retrying on next TTL sweep")]
+        UnblockFailed { ip: String, error: String } => tracing::Level::WARN,
 
         #[error("[monitor] Action '{action_type}' skipped for IP {source_ip} — enforce mode is not active")]
         MonitorModeSkipped { action_type: String, source_ip: String } => tracing::Level::DEBUG,
@@ -78,34 +60,10 @@ loggable! {
         #[error("Rate limit restoration check failed: {error}")]
         RateLimitRestorationCheckFailed { error: String } => tracing::Level::ERROR,
 
-        #[error("Failed to load pending unblocks: {error}")]
-        PendingUnblocksLoadFailed { error: String } => tracing::Level::ERROR,
-
-        #[error("Giving up on pending unblock for IP {ip} after {retries} retries")]
-        PendingUnblockRetryExhausted { ip: String, retries: i64 } => tracing::Level::ERROR,
-
-        #[error("Retry #{attempt} failed to unblock orphan IP {ip}: {error}")]
-        PendingUnblockRetryFailed { ip: String, attempt: i64, error: String } => tracing::Level::WARN,
-
-        #[error("Failed to delete pending unblock {id} for IP {ip} after {reason}: {error}")]
-        PendingUnblockDeleteFailed { id: i64, ip: String, reason: String, error: String } => tracing::Level::ERROR,
-
-        #[error("Failed to increment pending unblock retry {id} for IP {ip}: {error}")]
-        PendingUnblockRetryIncrementFailed { id: i64, ip: String, error: String } => tracing::Level::ERROR,
-
-        #[error("Failed to mark pending unblock {id} for IP {ip} as exhausted: {error}")]
-        PendingUnblockExhaustMarkFailed { id: i64, ip: String, error: String } => tracing::Level::ERROR,
-
-        #[error("Failed to unblock IP {ip} after DB error; queueing for retry: {error}")]
-        BlockRollbackUnblockFailed { ip: String, error: String } => tracing::Level::ERROR,
-
-        #[error("Failed to queue pending unblock for IP {ip}: {error}")]
-        PendingUnblockQueueFailed { ip: String, error: String } => tracing::Level::ERROR,
-
         #[error("SSRF blocked: webhook host '{host}' resolved to non-public IP {ip}")]
         WebhookSsrfBlocked { host: String, ip: String } => tracing::Level::WARN,
 
-        #[error("TTL sweep: {removed} blocks removed, {skipped} kept (manual ACL conflict)")]
+        #[error("TTL sweep: {removed} blocks released, {skipped} failed and kept for retry")]
         TtlSweepComplete { removed: u32, skipped: u32 } => tracing::Level::DEBUG,
 
         #[error("SOAR log action [{level}]: threat from {source_ip} — {attack_type} (confidence: {confidence}, diagnostics: {diagnostics})")]

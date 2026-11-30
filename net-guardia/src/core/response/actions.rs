@@ -1,22 +1,18 @@
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use macros::log;
-use tokio::task::spawn_blocking;
 
 use crate::common::error::codec::CodecError;
 use crate::core::common::enforce_mode_handler::ENFORCE_LEVEL_ENFORCE;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::common::event::{DetectionDiagnostic, ThreatDetectedEvent};
-use crate::domain::data_plane::ip_classify::ip_version_from_str;
 use crate::domain::notification::alert::{AlertChannel, AlertRequest};
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
 use crate::domain::response::outcome::FallbackOutcome;
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
-use crate::interface::data_plane::access_control::AccessControlPort;
 use crate::interface::error::Error;
 
 const RATE_LIMIT_FACTOR_MIN: f64 = 0.01;
@@ -129,6 +125,7 @@ impl SoarEngine {
         let max_ttl = soar_cfg.max_ttl_secs;
         let max_cap = soar_cfg.max_auto_block_cap;
         validate_action_ttl(ttl_secs, max_ttl)?;
+        let expires_at = block_expiry_string(ttl_secs)?;
         loop {
             let current_count = self.matcher.active_block_count.load(Ordering::SeqCst);
             if current_count >= max_cap {
@@ -144,31 +141,7 @@ impl SoarEngine {
                 break;
             }
         }
-        if let Err(e) = block_ip_blocking(Arc::clone(&self.access_control), event.source_ip.clone()).await {
-            self.decrement_block_count();
-            return Err(e);
-        }
-
-        let expires_str = block_expiry_string(ttl_secs)?;
-        let ip_version = ip_version_from_str(&event.source_ip)?;
-        let commit_result = self
-            .db
-            .commit_soar_block_to_db(&event.source_ip, ip_version, playbook_id, &expires_str)
-            .await;
-        if let Err(e) = commit_result {
-            let unblock_outcome = unblock_ip_blocking(Arc::clone(&self.access_control), event.source_ip.clone()).await;
-            if let Err(unblock_err) = unblock_outcome {
-                log!(SoarLog::BlockRollbackUnblockFailed(
-                    event.source_ip.clone(),
-                    unblock_err.to_string()
-                ));
-                if let Err(pend_err) = self.db.insert_pending_unblock(&event.source_ip).await {
-                    log!(SoarLog::PendingUnblockQueueFailed(
-                        event.source_ip.clone(),
-                        pend_err.to_string()
-                    ));
-                }
-            }
+        if let Err(e) = self.soar_blocks.block(&event.source_ip, playbook_id, &expires_at).await {
             self.decrement_block_count();
             return Err(e);
         }
@@ -332,18 +305,6 @@ fn block_expiry_string(ttl_secs: u64) -> Result<String, Error> {
         .checked_add_signed(ttl)
         .ok_or(SoarError::TtlTooLarge(ttl_secs))?;
     Ok(expires_at.format("%Y-%m-%d %H:%M:%S").to_string())
-}
-
-async fn block_ip_blocking(access_control: Arc<dyn AccessControlPort>, ip: String) -> Result<(), Error> {
-    spawn_blocking(move || access_control.block_ip(&ip))
-        .await
-        .map_err(|e| SoarError::ActionFailed("block_ip", e))?
-}
-
-async fn unblock_ip_blocking(access_control: Arc<dyn AccessControlPort>, ip: String) -> Result<(), Error> {
-    spawn_blocking(move || access_control.unblock_ip(&ip))
-        .await
-        .map_err(|e| SoarError::ActionFailed("unblock_ip", e))?
 }
 
 #[cfg(test)]

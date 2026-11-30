@@ -60,9 +60,6 @@ loggable! {
         #[error("AF_XDP bring-up failed, started queues were stopped: {error}")]
         XskBringupFailed { error: String } => tracing::Level::ERROR,
 
-        #[error("SOAR active-block recovery failed, persisted blocks may not be enforced: {error}")]
-        SoarBlockRecoveryFailed { error: String } => tracing::Level::ERROR,
-
         #[error("Startup failed: {error}")]
         StartupFailed { error: String } => tracing::Level::ERROR,
 

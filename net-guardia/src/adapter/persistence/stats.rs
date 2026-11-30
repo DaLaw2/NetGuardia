@@ -101,7 +101,17 @@ impl Database {
     pub async fn count_acl_rules(&self) -> Result<u64, Error> {
         self.pool
             .conn_and_then(move |conn| {
-                let count: i64 = conn.query_row("SELECT COUNT(*) FROM acl_rules", [], |row| row.get(0))?;
+                let count: i64 = conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM acl_rules)
+                          + (SELECT COUNT(DISTINCT source_ip) FROM soar_block_rules
+                             WHERE unblocked_at IS NULL
+                               AND source_ip NOT IN (
+                                   SELECT ip_address FROM acl_rules
+                                   WHERE direction = 'source' AND list_type = 'blacklist' AND port = 0
+                               ))",
+                    [],
+                    |row| row.get(0),
+                )?;
                 Ok(count as u64)
             })
             .await

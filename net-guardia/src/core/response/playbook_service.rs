@@ -3,9 +3,8 @@ use std::sync::Arc;
 
 use crate::core::response::engine::SoarEngine;
 use crate::domain::data_plane::error::EbpfError;
-use crate::domain::data_plane::ip_classify::ip_version_from_str;
 use crate::domain::response::error::SoarError;
-use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::data_plane::soar_block::SoarBlockPort;
 use crate::interface::error::Error;
 use crate::interface::response::playbook_data::{
     ActiveBlockView, CreatePlaybookInput, ExecutionView, PlaybookView, UpdatePlaybookInput,
@@ -15,19 +14,19 @@ use crate::interface::response::soar::SoarControlRepo;
 pub struct PlaybookService {
     db: Arc<dyn SoarControlRepo>,
     soar_engine: Arc<SoarEngine>,
-    access_control: Arc<dyn AccessControlPort>,
+    soar_blocks: Arc<dyn SoarBlockPort>,
 }
 
 impl PlaybookService {
     pub fn new(
         db: Arc<dyn SoarControlRepo>,
         soar_engine: Arc<SoarEngine>,
-        access_control: Arc<dyn AccessControlPort>,
+        soar_blocks: Arc<dyn SoarBlockPort>,
     ) -> Self {
         Self {
             db,
             soar_engine,
-            access_control,
+            soar_blocks,
         }
     }
 
@@ -85,30 +84,13 @@ impl PlaybookService {
     }
 
     pub async fn manual_unblock(&self, id: i64) -> Result<(), Error> {
-        let block = self
-            .db
+        self.db
             .find_soar_block_by_id(id)
             .await?
             .ok_or_else(|| SoarError::UnblockRuleNotFound(id))?;
-        let source_ip = &block.source_ip;
-        let has_manual_rule = self.db.has_manual_acl_rule(source_ip).await?;
-        let ip_version = ip_version_from_str(source_ip)?;
-        self.db.commit_soar_unblock_to_db(id, ip_version, source_ip).await?;
-
-        self.soar_engine.decrement_block_count();
-
-        if has_manual_rule {
-            return Ok(());
+        if self.soar_blocks.release(id).await? {
+            self.soar_engine.decrement_block_count();
         }
-
-        if let Err(e) = self.access_control.unblock_ip(source_ip) {
-            self.db
-                .insert_pending_unblock(source_ip)
-                .await
-                .map_err(|pending_err| SoarError::PendingUnblockQueueFailed(source_ip.to_string(), pending_err))?;
-            return Err(e);
-        }
-
         Ok(())
     }
 
@@ -146,39 +128,23 @@ fn normalize_admin_whitelist_ip(ip: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU8;
 
     use arc_swap::ArcSwap;
-    use parking_lot::Mutex;
 
     use super::*;
     use crate::adapter::persistence::Database;
     use crate::core::common::config_loader::{load_app_config, seed_config_defaults};
+    use crate::core::data_plane::acl_policy::AclPolicyOwner;
+    use crate::core::data_plane::acl_policy::fake::FakeAccessControl;
     use crate::core::response::engine::SoarEngineDeps;
-    use crate::domain::data_plane::acl_rule::AclRuleView;
-    use crate::domain::data_plane::direction::FlowDirection;
-    use crate::domain::data_plane::ip_version::IpVersion;
-    use crate::domain::data_plane::list_type::ListType;
+    use crate::domain::data_plane::acl_policy::{AclEntry, AclKey};
     use crate::domain::notification::alert::AlertRequest;
+    use crate::interface::data_plane::acl::AclRepo;
     use crate::interface::response::alert_dispatch::AlertDispatchPort;
 
     const SOURCE_IP: &str = "198.51.100.10";
     const ACTIVE_UNTIL: &str = "2999-01-01 00:00:00";
-
-    #[derive(Default)]
-    struct MockAccessControl {
-        unblocked_ips: Mutex<Vec<String>>,
-    }
-
-    impl AccessControlPort for MockAccessControl {
-        fn block_ip(&self, _ip: &str) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn unblock_ip(&self, ip: &str) -> Result<(), Error> {
-            self.unblocked_ips.lock().push(ip.to_string());
-            Ok(())
-        }
-    }
 
     struct NoopAlertDispatch;
 
@@ -188,92 +154,85 @@ mod tests {
         }
     }
 
-    async fn test_db() -> Arc<Database> {
-        let db = Arc::new(Database::new(":memory:").await.expect("test db"));
-        seed_config_defaults(&*db).await.expect("seed config defaults");
-        db
+    struct Fixture {
+        db: Arc<Database>,
+        map: Arc<FakeAccessControl>,
+        owner: Arc<AclPolicyOwner>,
+        service: PlaybookService,
     }
 
-    async fn test_service(db: Arc<Database>, access_control: Arc<MockAccessControl>) -> PlaybookService {
-        let cfg = load_app_config(&*db).await.expect("load config");
+    async fn fixture() -> Fixture {
+        let db = Arc::new(Database::new(":memory:").await.expect("test db"));
+        seed_config_defaults(&*db).await.expect("seed config defaults");
+        let config = Arc::new(ArcSwap::from_pointee(load_app_config(&*db).await.expect("load config")));
+        let map = Arc::new(FakeAccessControl::default());
+        let owner = Arc::new(AclPolicyOwner::new(
+            db.clone() as Arc<dyn AclRepo>,
+            map.clone(),
+            config.clone(),
+        ));
         let db_repo = db.clone() as Arc<dyn SoarControlRepo>;
-        let access_control_port = access_control.clone() as Arc<dyn AccessControlPort>;
         let engine = Arc::new(
             SoarEngine::new(SoarEngineDeps {
                 db: db_repo.clone(),
-                config: Arc::new(ArcSwap::from_pointee(cfg)),
-                access_control: access_control_port.clone(),
+                config,
+                soar_blocks: owner.clone(),
                 alert_dispatch: Arc::new(NoopAlertDispatch),
                 rate_limit: None,
-                enforce_level_cache: Arc::new(std::sync::atomic::AtomicU8::new(2)),
+                enforce_level_cache: Arc::new(AtomicU8::new(2)),
             })
             .await
             .expect("soar engine"),
         );
-        PlaybookService::new(db_repo, engine, access_control_port)
-    }
-
-    fn acl_contains(rules: &[AclRuleView], ip: &str) -> bool {
-        rules.iter().any(|rule| {
-            rule.ip_address == ip && rule.direction == FlowDirection::Source && rule.list_type == ListType::Black
-        })
+        let service = PlaybookService::new(db_repo, engine, owner.clone());
+        Fixture {
+            db,
+            map,
+            owner,
+            service,
+        }
     }
 
     #[tokio::test]
-    async fn manual_unblock_preserves_manual_acl_in_data_plane() {
-        let db = test_db().await;
-        let block_id = db
-            .commit_soar_block_to_db(SOURCE_IP, IpVersion::V4, 1, ACTIVE_UNTIL)
+    async fn manual_unblock_leaves_operator_rule_in_data_plane() {
+        let f = fixture().await;
+        let key = AclKey::soar_block(SOURCE_IP.parse().expect("test ip"));
+        let block_id = f
+            .owner
+            .block_soar(SOURCE_IP, 1, ACTIVE_UNTIL)
             .await
             .expect("soar block");
-        db.insert_acl_rule(
-            IpVersion::V4,
-            FlowDirection::Source,
-            ListType::Black,
-            SOURCE_IP,
-            0,
-            true,
-        )
-        .await
-        .expect("manual acl should preserve block");
-        let access_control = Arc::new(MockAccessControl::default());
-        let service = test_service(db.clone(), access_control.clone()).await;
+        f.owner.add_operator_rule(key, 0).await.expect("operator rule");
 
-        service.manual_unblock(block_id).await.expect("manual unblock");
+        f.service.manual_unblock(block_id).await.expect("manual unblock");
 
-        assert!(
-            access_control.unblocked_ips.lock().is_empty(),
-            "manual ACL ownership must skip data-plane unblock"
-        );
-        assert!(
-            db.list_active_soar_blocks().await.expect("active blocks").is_empty(),
-            "SOAR block should be marked unblocked"
-        );
-        assert!(
-            acl_contains(&db.list_acl_rules().await.expect("acl rules"), SOURCE_IP),
-            "manual ACL row must remain after manual SOAR unblock"
-        );
-        assert!(
-            db.list_pending_unblocks().await.expect("pending unblocks").is_empty(),
-            "skipped data-plane unblock should not queue retry work"
-        );
+        assert_eq!(f.map.entry(&key), Some(AclEntry::MatchAll));
+        assert!(f.db.list_active_soar_blocks().await.expect("active blocks").is_empty());
+    }
+
+    #[tokio::test]
+    async fn manual_unblock_of_unknown_block_is_not_found() {
+        let f = fixture().await;
+
+        let err = f.service.manual_unblock(42).await.expect_err("unknown block");
+
+        assert!(matches!(err, Error::Soar(SoarError::UnblockRuleNotFound { .. })));
     }
 
     #[tokio::test]
     async fn whitelist_entries_are_validated_and_canonicalized() {
-        let db = test_db().await;
-        let access_control = Arc::new(MockAccessControl::default());
-        let service = test_service(db.clone(), access_control).await;
+        let f = fixture().await;
 
-        service
+        f.service
             .add_whitelist(" 2001:0db8:0000:0000:0000:0000:0000:0001 ")
             .await
             .expect("valid IPv6 whitelist entry");
 
-        let entries = db.list_admin_whitelist().await.expect("whitelist entries");
+        let entries = f.db.list_admin_whitelist().await.expect("whitelist entries");
         assert_eq!(entries, vec!["2001:db8::1"]);
 
-        let err = service
+        let err = f
+            .service
             .add_whitelist("not an ip")
             .await
             .expect_err("invalid whitelist entry should fail");

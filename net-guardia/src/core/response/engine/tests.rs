@@ -6,7 +6,6 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use parking_lot::Mutex;
 
 use super::*;
@@ -17,7 +16,6 @@ use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::notification::SmtpConfig;
 use crate::domain::common::event::{DetectionSource, ThreatDetectedEvent};
 use crate::domain::data_plane::error::EbpfError;
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::detection::attack_type::CanonicalAttackType;
 use crate::domain::notification::alert::{AlertPayload, AlertRequest};
 use crate::domain::response::condition::{ConditionType, PlaybookCondition};
@@ -116,37 +114,33 @@ fn notify_playbook(cooldown_secs: i64) -> Playbook {
     }
 }
 
-struct MockAccessControl {
+struct MockSoarBlocks {
     blocked_ips: Mutex<Vec<String>>,
-    unblocked_ips: Mutex<Vec<String>>,
     should_fail: AtomicBool,
 }
 
-impl MockAccessControl {
+impl MockSoarBlocks {
     fn new() -> Self {
         Self {
             blocked_ips: Mutex::new(Vec::new()),
-            unblocked_ips: Mutex::new(Vec::new()),
             should_fail: AtomicBool::new(false),
         }
     }
 }
 
-impl AccessControlPort for MockAccessControl {
-    fn block_ip(&self, ip: &str) -> Result<(), Error> {
+#[async_trait::async_trait]
+impl SoarBlockPort for MockSoarBlocks {
+    async fn block(&self, source_ip: &str, _playbook_id: i64, _expires_at: &str) -> Result<i64, Error> {
         if self.should_fail.load(Ordering::SeqCst) {
             Err(EbpfError::UnknownError)?;
         }
-        self.blocked_ips.lock().push(ip.to_string());
-        Ok(())
+        let mut blocked = self.blocked_ips.lock();
+        blocked.push(source_ip.to_string());
+        Ok(i64::try_from(blocked.len()).unwrap_or(i64::MAX))
     }
 
-    fn unblock_ip(&self, ip: &str) -> Result<(), Error> {
-        if self.should_fail.load(Ordering::SeqCst) {
-            Err(EbpfError::UnknownError)?;
-        }
-        self.unblocked_ips.lock().push(ip.to_string());
-        Ok(())
+    async fn release(&self, _id: i64) -> Result<bool, Error> {
+        Ok(true)
     }
 }
 
@@ -154,12 +148,12 @@ async fn test_db() -> Arc<Database> {
     Arc::new(Database::new(":memory:").await.expect("Failed to create test database"))
 }
 
-async fn test_engine(ac: Arc<dyn AccessControlPort>) -> SoarEngine {
-    test_engine_with_dispatch(ac, Arc::new(NoopAlertDispatch)).await
+async fn test_engine(soar_blocks: Arc<dyn SoarBlockPort>) -> SoarEngine {
+    test_engine_with_dispatch(soar_blocks, Arc::new(NoopAlertDispatch)).await
 }
 
 async fn test_engine_with_dispatch(
-    ac: Arc<dyn AccessControlPort>,
+    soar_blocks: Arc<dyn SoarBlockPort>,
     alert_dispatch: Arc<dyn AlertDispatchPort>,
 ) -> SoarEngine {
     let db = test_db().await;
@@ -172,7 +166,7 @@ async fn test_engine_with_dispatch(
     SoarEngine::new(SoarEngineDeps {
         db: db as Arc<dyn SoarControlRepo>,
         config,
-        access_control: ac,
+        soar_blocks,
         alert_dispatch,
         rate_limit: None,
         enforce_level_cache: cache,
@@ -182,8 +176,8 @@ async fn test_engine_with_dispatch(
 }
 
 #[tokio::test]
-async fn block_ip_calls_access_control_port() {
-    let mock = Arc::new(MockAccessControl::new());
+async fn block_ip_calls_soar_block_port() {
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
 
     let event = ThreatDetectedEvent {
@@ -220,8 +214,8 @@ async fn block_ip_calls_access_control_port() {
 }
 
 #[tokio::test]
-async fn block_ip_ipv6_calls_access_control_port() {
-    let mock = Arc::new(MockAccessControl::new());
+async fn block_ip_ipv6_calls_soar_block_port() {
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
 
     let event = ThreatDetectedEvent {
@@ -258,180 +252,8 @@ async fn block_ip_ipv6_calls_access_control_port() {
 }
 
 #[tokio::test]
-async fn recover_active_blocks_uses_port() {
-    let mock = Arc::new(MockAccessControl::new());
-    let db = test_db().await;
-    db.seed_default_playbooks().await.ok();
-
-    let expires = (Utc::now() + ChronoDuration::hours(1))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    db.commit_soar_block_to_db("192.168.1.100", IpVersion::V4, 1, &expires)
-        .await
-        .ok();
-
-    let cache = Arc::new(AtomicU8::new(2));
-    seed_config_defaults(&*db).await.expect("seed config defaults");
-    let cfg = load_app_config(&*db).await.expect("load config");
-    let config = Arc::new(ArcSwap::from_pointee(cfg));
-    let engine = SoarEngine::new(SoarEngineDeps {
-        db: db as Arc<dyn SoarControlRepo>,
-        config,
-        access_control: mock.clone(),
-        alert_dispatch: Arc::new(NoopAlertDispatch),
-        rate_limit: None,
-        enforce_level_cache: cache,
-    })
-    .await
-    .expect("Failed to create engine");
-    engine.recover_active_blocks().await.expect("Recovery should succeed");
-
-    let blocked = mock.blocked_ips.lock();
-    assert_eq!(blocked.len(), 1);
-    assert_eq!(blocked[0], "192.168.1.100");
-}
-
-#[tokio::test]
-async fn recover_logs_warning_on_failure() {
-    let mock = Arc::new(MockAccessControl::new());
-    mock.should_fail.store(true, Ordering::SeqCst);
-    let db = test_db().await;
-    db.seed_default_playbooks().await.ok();
-
-    let expires = (Utc::now() + ChronoDuration::hours(1))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    db.commit_soar_block_to_db("10.0.0.1", IpVersion::V4, 1, &expires)
-        .await
-        .ok();
-
-    let cache = Arc::new(AtomicU8::new(2));
-    seed_config_defaults(&*db).await.expect("seed config defaults");
-    let cfg = load_app_config(&*db).await.expect("load config");
-    let config = Arc::new(ArcSwap::from_pointee(cfg));
-    let engine = SoarEngine::new(SoarEngineDeps {
-        db: db as Arc<dyn SoarControlRepo>,
-        config,
-        access_control: mock.clone(),
-        alert_dispatch: Arc::new(NoopAlertDispatch),
-        rate_limit: None,
-        enforce_level_cache: cache,
-    })
-    .await
-    .expect("Failed to create engine");
-
-    let result = engine.recover_active_blocks().await;
-    assert!(result.is_ok(), "Recovery should succeed even when block_ip fails");
-
-    assert!(mock.blocked_ips.lock().is_empty());
-}
-
-#[tokio::test]
-async fn recover_pending_unblocks_removes_successful_retry() {
-    let mock = Arc::new(MockAccessControl::new());
-    let db = test_db().await;
-    db.seed_default_playbooks().await.ok();
-    db.insert_pending_unblock("10.0.0.2").await.expect("pending unblock");
-
-    let cache = Arc::new(AtomicU8::new(2));
-    seed_config_defaults(&*db).await.expect("seed config defaults");
-    let cfg = load_app_config(&*db).await.expect("load config");
-    let config = Arc::new(ArcSwap::from_pointee(cfg));
-    let engine = SoarEngine::new(SoarEngineDeps {
-        db: db.clone() as Arc<dyn SoarControlRepo>,
-        config,
-        access_control: mock.clone(),
-        alert_dispatch: Arc::new(NoopAlertDispatch),
-        rate_limit: None,
-        enforce_level_cache: cache,
-    })
-    .await
-    .expect("Failed to create engine");
-
-    engine.recover_active_blocks().await.expect("Recovery should succeed");
-
-    {
-        let unblocked = mock.unblocked_ips.lock();
-        assert_eq!(unblocked.len(), 1);
-        assert_eq!(unblocked[0], "10.0.0.2");
-    }
-    assert!(db.list_pending_unblocks().await.expect("pending unblocks").is_empty());
-}
-
-#[tokio::test]
-async fn recover_pending_unblocks_increments_failed_retry() {
-    let mock = Arc::new(MockAccessControl::new());
-    mock.should_fail.store(true, Ordering::SeqCst);
-    let db = test_db().await;
-    db.seed_default_playbooks().await.ok();
-    db.insert_pending_unblock("10.0.0.3").await.expect("pending unblock");
-
-    let cache = Arc::new(AtomicU8::new(2));
-    seed_config_defaults(&*db).await.expect("seed config defaults");
-    let cfg = load_app_config(&*db).await.expect("load config");
-    let config = Arc::new(ArcSwap::from_pointee(cfg));
-    let engine = SoarEngine::new(SoarEngineDeps {
-        db: db.clone() as Arc<dyn SoarControlRepo>,
-        config,
-        access_control: mock.clone(),
-        alert_dispatch: Arc::new(NoopAlertDispatch),
-        rate_limit: None,
-        enforce_level_cache: cache,
-    })
-    .await
-    .expect("Failed to create engine");
-
-    engine.recover_active_blocks().await.expect("Recovery should succeed");
-
-    let pending = db.list_pending_unblocks().await.expect("pending unblocks");
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].source_ip, "10.0.0.3");
-    assert_eq!(pending[0].retry_count, 1);
-}
-
-#[tokio::test]
-async fn exhausted_pending_unblock_remains_durable_but_is_not_retried() {
-    let mock = Arc::new(MockAccessControl::new());
-    let db = test_db().await;
-    db.insert_pending_unblock("10.0.0.4").await.expect("pending unblock");
-
-    let cache = Arc::new(AtomicU8::new(2));
-    seed_config_defaults(&*db).await.expect("seed config defaults");
-    let mut cfg = load_app_config(&*db).await.expect("load config");
-    cfg.soar.max_pending_unblock_retries = 0;
-    let config = Arc::new(ArcSwap::from_pointee(cfg));
-    let engine = SoarEngine::new(SoarEngineDeps {
-        db: db.clone() as Arc<dyn SoarControlRepo>,
-        config,
-        access_control: mock.clone(),
-        alert_dispatch: Arc::new(NoopAlertDispatch),
-        rate_limit: None,
-        enforce_level_cache: cache,
-    })
-    .await
-    .expect("Failed to create engine");
-
-    engine.recover_active_blocks().await.expect("Recovery should succeed");
-    engine
-        .recover_active_blocks()
-        .await
-        .expect("Second recovery should succeed");
-
-    let pending = db.list_pending_unblocks().await.expect("pending unblocks");
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].source_ip, "10.0.0.4");
-    assert_eq!(pending[0].retry_count, 0);
-    assert!(pending[0].exhausted_at.is_some());
-    assert_eq!(pending[0].last_error.as_deref(), Some("max retries exceeded"));
-    assert!(
-        mock.unblocked_ips.lock().is_empty(),
-        "exhausted pending unblock must not be retried automatically"
-    );
-}
-
-#[tokio::test]
 async fn block_ip_respects_cap() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
 
     engine.matcher.active_block_count.store(100, Ordering::SeqCst);
@@ -471,7 +293,7 @@ async fn block_ip_respects_cap() {
 
 #[tokio::test]
 async fn cooldown_prevents_duplicate_execution() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
 
     let event = ThreatDetectedEvent {
@@ -508,7 +330,7 @@ async fn cooldown_prevents_duplicate_execution() {
 
 #[tokio::test]
 async fn whitelist_prevents_execution() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let db = test_db().await;
     db.seed_default_playbooks().await.ok();
     db.insert_admin_whitelist("1.2.3.4").await.ok();
@@ -520,7 +342,7 @@ async fn whitelist_prevents_execution() {
     let engine = SoarEngine::new(SoarEngineDeps {
         db: db as Arc<dyn SoarControlRepo>,
         config,
-        access_control: mock.clone(),
+        soar_blocks: mock.clone(),
         alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
@@ -557,7 +379,7 @@ async fn whitelist_prevents_execution() {
 
 #[tokio::test]
 async fn decrement_block_count_no_underflow() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
 
     assert_eq!(engine.matcher.active_block_count.load(Ordering::SeqCst), 0);
@@ -577,7 +399,7 @@ async fn decrement_block_count_no_underflow() {
 
 #[tokio::test]
 async fn reload_cache_loads_playbooks_via_join() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let db = test_db().await;
     db.seed_default_playbooks().await.ok();
 
@@ -588,7 +410,7 @@ async fn reload_cache_loads_playbooks_via_join() {
     let engine = SoarEngine::new(SoarEngineDeps {
         db: db.clone() as Arc<dyn SoarControlRepo>,
         config,
-        access_control: mock,
+        soar_blocks: mock,
         alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
@@ -656,7 +478,7 @@ fn make_playbook(conditions: Vec<PlaybookCondition>) -> Playbook {
 
 #[tokio::test]
 async fn condition_threshold_gte_passes() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::Threshold,
@@ -670,7 +492,7 @@ async fn condition_threshold_gte_passes() {
 
 #[tokio::test]
 async fn fallback_does_not_record_cooldown_when_block_fails() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     mock.should_fail.store(true, Ordering::SeqCst);
     let engine = test_engine(mock.clone()).await;
     let event = test_event(0.95, None, "1.2.3.4", false);
@@ -697,7 +519,7 @@ async fn fallback_does_not_record_cooldown_when_block_fails() {
 
 #[tokio::test]
 async fn condition_threshold_gte_fails() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::Threshold,
@@ -711,7 +533,7 @@ async fn condition_threshold_gte_fails() {
 
 #[tokio::test]
 async fn condition_threshold_lte() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::Threshold,
@@ -725,7 +547,7 @@ async fn condition_threshold_lte() {
 
 #[tokio::test]
 async fn condition_source_country_in() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::SourceCountry,
@@ -740,7 +562,7 @@ async fn condition_source_country_in() {
 
 #[tokio::test]
 async fn condition_source_country_not_in() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::SourceCountry,
@@ -754,7 +576,7 @@ async fn condition_source_country_not_in() {
 
 #[tokio::test]
 async fn condition_ip_pattern_in() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::IpPattern,
@@ -768,7 +590,7 @@ async fn condition_ip_pattern_in() {
 
 #[tokio::test]
 async fn condition_repeat_offender() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::RepeatOffender,
@@ -782,7 +604,7 @@ async fn condition_repeat_offender() {
 
 #[tokio::test]
 async fn condition_and_logic_all_must_pass() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![
         PlaybookCondition {
@@ -805,7 +627,7 @@ async fn condition_and_logic_all_must_pass() {
 
 #[tokio::test]
 async fn frequency_condition_counts_events() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::Frequency,
@@ -821,7 +643,7 @@ async fn frequency_condition_counts_events() {
 
 #[tokio::test]
 async fn triggered_playbook_with_unmet_conditions_skips_fallback() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
     let pb = make_playbook(vec![PlaybookCondition {
         condition_type: ConditionType::Frequency,
@@ -850,7 +672,7 @@ async fn triggered_playbook_with_unmet_conditions_skips_fallback() {
 
 #[tokio::test]
 async fn untriggered_event_uses_fallback() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
     engine.matcher.playbooks.store(Arc::new(Vec::new()));
     let event = test_event(0.95, None, "1.2.3.4", false);
@@ -868,7 +690,7 @@ async fn untriggered_event_uses_fallback() {
 
 #[tokio::test]
 async fn low_confidence_untriggered_event_is_not_blocked() {
-    let mock = Arc::new(MockAccessControl::new());
+    let mock = Arc::new(MockSoarBlocks::new());
     let engine = test_engine(mock.clone()).await;
     engine.matcher.playbooks.store(Arc::new(Vec::new()));
     let min = engine.matcher.config.load().soar.fallback_min_confidence;
@@ -897,7 +719,7 @@ async fn stalled_notifier_does_not_hold_soar_permit() {
         webhook_sender: Arc::new(NoopWebhookSender),
     });
     let worker_task = tokio::spawn(worker.run());
-    let engine = test_engine_with_dispatch(Arc::new(MockAccessControl::new()), Arc::new(dispatcher)).await;
+    let engine = test_engine_with_dispatch(Arc::new(MockSoarBlocks::new()), Arc::new(dispatcher)).await;
     let playbook = notify_playbook(60);
     let permits = Arc::new(Semaphore::new(1));
 
@@ -935,7 +757,7 @@ async fn stalled_notifier_does_not_hold_soar_permit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_identical_alerts_within_cooldown_dispatch_once() {
     let dispatch = Arc::new(CountingAlertDispatch::default());
-    let engine = Arc::new(test_engine_with_dispatch(Arc::new(MockAccessControl::new()), dispatch.clone()).await);
+    let engine = Arc::new(test_engine_with_dispatch(Arc::new(MockSoarBlocks::new()), dispatch.clone()).await);
     let playbook = Arc::new(notify_playbook(60));
     let event = test_event(0.95, None, "198.51.100.9", false);
 
@@ -955,7 +777,7 @@ async fn concurrent_identical_alerts_within_cooldown_dispatch_once() {
 
 #[tokio::test]
 async fn cooldown_claim_is_exclusive_until_released() {
-    let engine = test_engine(Arc::new(MockAccessControl::new())).await;
+    let engine = test_engine(Arc::new(MockSoarBlocks::new())).await;
 
     let claimed_at = engine
         .matcher

@@ -1,4 +1,3 @@
-pub mod access_control;
 pub mod ebpf;
 pub mod flow_trace_store;
 pub mod geoip;

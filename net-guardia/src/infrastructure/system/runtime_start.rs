@@ -108,11 +108,6 @@ pub async fn start_response(system: &mut System) -> Result<(), SystemError> {
         system.lifecycle.spawn("alert_delivery_worker", worker.run());
     }
 
-    match soar_engine.recover_active_blocks().await {
-        Ok(()) => readiness.soar_blocks_recovered.store(true, Ordering::SeqCst),
-        Err(err) => log!(SystemLog::SoarBlockRecoveryFailed(err.to_string())),
-    }
-
     if let Some(runner) = rate_limit_owner_runner {
         system.lifecycle.spawn("rate_limit_owner_runner", async move {
             runner.run().await;

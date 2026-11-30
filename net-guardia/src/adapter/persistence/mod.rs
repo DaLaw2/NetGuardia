@@ -1,4 +1,5 @@
 mod acl;
+mod admin_whitelist;
 mod api_key;
 mod audit;
 mod config;
@@ -251,9 +252,7 @@ impl Database {
                 playbook_id INTEGER NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 expires_at TEXT NOT NULL,
-                unblocked_at TEXT,
-                created_acl_rule INTEGER NOT NULL DEFAULT 1,
-                preserve_acl_on_unblock INTEGER NOT NULL DEFAULT 0
+                unblocked_at TEXT
             );
             CREATE TABLE IF NOT EXISTS soar_executions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,16 +293,6 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-
-            -- Pending unblock queue for orphan eBPF block recovery
-            CREATE TABLE IF NOT EXISTS pending_unblock (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_ip TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                retry_count INTEGER NOT NULL DEFAULT 0,
-                exhausted_at TEXT,
-                last_error TEXT
             );
 
             -- Audit trail (WORM: hash-chained, triggers block UPDATE/DELETE)
@@ -365,6 +354,8 @@ impl Database {
         ",
                 )?;
 
+                migrate_acl_ownership(conn)?;
+
                 let group_count: i64 = conn.query_row("SELECT COUNT(*) FROM user_groups", [], |row| row.get(0))?;
                 if group_count == 0 {
                     let all_permissions =
@@ -386,6 +377,37 @@ impl Database {
             })
             .await
     }
+}
+
+/// Older schemas let SOAR insert source-blacklist rows into `acl_rules` and tracked ownership with
+/// two flags on `soar_block_rules`. `acl_rules` now holds operator rules only, and a SOAR block's
+/// contribution is its unreleased `soar_block_rules` row, so SOAR-created rows are dropped here.
+fn migrate_acl_ownership(conn: &mut Connection) -> Result<(), Error> {
+    let legacy_columns: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('soar_block_rules') WHERE name = 'created_acl_rule'",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.transaction()?;
+    if legacy_columns > 0 {
+        tx.execute_batch(
+            "DELETE FROM acl_rules
+             WHERE direction = 'source' AND list_type = 'blacklist' AND port = 0
+               AND ip_address IN (
+                   SELECT source_ip FROM soar_block_rules
+                   WHERE unblocked_at IS NULL AND created_acl_rule = 1 AND preserve_acl_on_unblock = 0
+               )
+               AND ip_address NOT IN (
+                   SELECT source_ip FROM soar_block_rules
+                   WHERE unblocked_at IS NULL AND (created_acl_rule = 0 OR preserve_acl_on_unblock = 1)
+               );
+             ALTER TABLE soar_block_rules DROP COLUMN created_acl_rule;
+             ALTER TABLE soar_block_rules DROP COLUMN preserve_acl_on_unblock;",
+        )?;
+    }
+    tx.execute_batch("DROP TABLE IF EXISTS pending_unblock;")?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn api_key_hmac_root_key(path: &str, encryption_key: Option<&str>) -> Result<String, Error> {
@@ -410,6 +432,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::domain::data_plane::acl_rule::AclRuleView;
     use crate::domain::data_plane::direction::FlowDirection;
     use crate::domain::data_plane::ip_version::IpVersion;
     use crate::domain::data_plane::list_type::ListType;
@@ -453,17 +476,16 @@ mod tests {
         );
 
         let acl: &dyn AclRepo = &db;
-        acl.insert_acl_rule(
-            IpVersion::V4,
-            FlowDirection::Source,
-            ListType::Black,
-            "10.0.0.1",
-            443,
-            false,
-        )
+        acl.insert_operator_acl_rule(&AclRuleView {
+            ip_version: IpVersion::V4,
+            direction: FlowDirection::Source,
+            list_type: ListType::Black,
+            ip_address: "10.0.0.1".to_string(),
+            port: 443,
+        })
         .await
         .unwrap();
-        let rules = db.list_acl_rules().await.unwrap();
+        let rules = acl.load_acl_policy().await.unwrap().operator_rules;
         assert_eq!(rules.len(), 1);
 
         let identity: &dyn UserRepo = &db;
@@ -558,5 +580,72 @@ mod tests {
         drop(db);
 
         remove_db_files(&path);
+    }
+
+    #[test]
+    fn acl_ownership_migration_drops_only_soar_created_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE acl_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ip_version INTEGER NOT NULL,
+                direction TEXT NOT NULL,
+                list_type TEXT NOT NULL,
+                ip_address TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                UNIQUE(ip_version, direction, list_type, ip_address, port)
+            );
+            CREATE TABLE soar_block_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_ip TEXT NOT NULL,
+                playbook_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                expires_at TEXT NOT NULL,
+                unblocked_at TEXT,
+                created_acl_rule INTEGER NOT NULL DEFAULT 1,
+                preserve_acl_on_unblock INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE pending_unblock (id INTEGER PRIMARY KEY, source_ip TEXT NOT NULL);
+            INSERT INTO acl_rules (ip_version, direction, list_type, ip_address, port) VALUES
+                (4, 'source', 'blacklist', '203.0.113.1', 0),
+                (4, 'source', 'blacklist', '203.0.113.2', 0),
+                (4, 'source', 'blacklist', '203.0.113.3', 0),
+                (4, 'source', 'blacklist', '203.0.113.4', 0);
+            INSERT INTO soar_block_rules (source_ip, playbook_id, expires_at, created_acl_rule, preserve_acl_on_unblock) VALUES
+                ('203.0.113.1', 1, '2999-01-01 00:00:00', 1, 0),
+                ('203.0.113.2', 1, '2999-01-01 00:00:00', 0, 0),
+                ('203.0.113.3', 1, '2999-01-01 00:00:00', 1, 1);",
+        )
+        .unwrap();
+
+        migrate_acl_ownership(&mut conn).unwrap();
+        migrate_acl_ownership(&mut conn).unwrap();
+
+        let mut stmt = conn
+            .prepare("SELECT ip_address FROM acl_rules ORDER BY ip_address")
+            .unwrap();
+        let remaining: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec!["203.0.113.2", "203.0.113.3", "203.0.113.4"]);
+        let legacy_columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('soar_block_rules')
+                 WHERE name IN ('created_acl_rule', 'preserve_acl_on_unblock')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_columns, 0);
+        let pending_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'pending_unblock'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending_tables, 0);
     }
 }

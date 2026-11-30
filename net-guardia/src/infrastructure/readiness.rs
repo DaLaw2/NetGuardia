@@ -10,7 +10,7 @@ use crate::interface::system::http_runtime::{ReadinessQuery, ReadySnapshot, Read
 pub struct ReadinessState {
     pub db_connected: AtomicBool,
     pub soar_engine_running: AtomicBool,
-    pub soar_blocks_recovered: AtomicBool,
+    pub acl_policy_restored: AtomicBool,
     pub ebpf_attached: AtomicBool,
     pub started_at: Instant,
 }
@@ -20,7 +20,7 @@ impl ReadinessState {
         Self {
             db_connected: AtomicBool::new(false),
             soar_engine_running: AtomicBool::new(false),
-            soar_blocks_recovered: AtomicBool::new(false),
+            acl_policy_restored: AtomicBool::new(false),
             ebpf_attached: AtomicBool::new(false),
             started_at: Instant::now(),
         }
@@ -69,7 +69,7 @@ impl ReadinessQuery for ReadinessProbe {
                 db_connected: self.state.db_connected.load(SeqCst),
                 ml_model_loaded: self.inference.is_active(),
                 soar_engine_running: self.state.soar_engine_running.load(SeqCst),
-                soar_blocks_recovered: self.state.soar_blocks_recovered.load(SeqCst),
+                acl_policy_restored: self.state.acl_policy_restored.load(SeqCst),
                 ebpf_attached: self.state.ebpf_attached.load(SeqCst),
             },
             uptime_secs: self.state.started_at.elapsed().as_secs(),
@@ -137,9 +137,9 @@ mod tests {
     fn block_recovery_flag_is_reported() {
         let state = Arc::new(ReadinessState::new());
         let (probe, _inference) = probe(state.clone());
-        assert!(!probe.snapshot(true).subsystems.soar_blocks_recovered);
+        assert!(!probe.snapshot(true).subsystems.acl_policy_restored);
 
-        state.soar_blocks_recovered.store(true, SeqCst);
-        assert!(probe.snapshot(true).subsystems.soar_blocks_recovered);
+        state.acl_policy_restored.store(true, SeqCst);
+        assert!(probe.snapshot(true).subsystems.acl_policy_restored);
     }
 }

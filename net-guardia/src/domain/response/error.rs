@@ -60,9 +60,6 @@ traceable! {
         #[error("Failed to clean up ACL rule after unblock: {err}")]
         AclCleanupFailed => tracing::Level::WARN,
 
-        #[error("Failed to queue pending unblock for IP {source_ip}: {err}")]
-        PendingUnblockQueueFailed { source_ip: String } => tracing::Level::ERROR,
-
         #[no_source]
         #[error("Unknown SOAR condition type: {condition_type}")]
         UnknownConditionType { condition_type: String } => tracing::Level::WARN,
@@ -74,12 +71,5 @@ traceable! {
         #[no_source]
         #[error("{reason}")]
         ValidationFailed { reason: String } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Rate-limit owner task is unavailable (channel closed)")]
-        RateLimitOwnerUnavailable => tracing::Level::ERROR,
-
-        #[error("Rate-limit owner blocking task panicked or was cancelled: {err}")]
-        RateLimitOwnerJoinFailed => tracing::Level::ERROR,
     }
 }

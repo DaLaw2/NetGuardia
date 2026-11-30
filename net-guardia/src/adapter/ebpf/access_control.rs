@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use aya::maps::{HashMap as AyaHashMap, MapData};
 use aya::{Ebpf, Pod};
@@ -7,6 +7,7 @@ use net_guardia_abi::model::ip_address::{IPv4, IPv6, Port};
 use net_guardia_abi::model::port_rule::PortRule;
 use parking_lot::RwLock;
 
+use crate::domain::data_plane::acl_policy::{AclEntry, AclKey};
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_address::NativeConvert;
@@ -73,72 +74,28 @@ impl AccessControl {
         map_wrapper.get_list()
     }
 
-    pub fn add_ipv4_list(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV4,
-    ) -> Result<(), Error> {
-        let ip: u32 = (*address.ip()).to_bits().to_be();
-        let port = address.port();
-        let mut map_wrapper = match (direction, list_type) {
-            (FlowDirection::Source, ListType::White) => self.ipv4_src_whitelist.write(),
-            (FlowDirection::Source, ListType::Black) => self.ipv4_src_blacklist.write(),
-            (FlowDirection::Destination, ListType::White) => self.ipv4_dst_whitelist.write(),
-            (FlowDirection::Destination, ListType::Black) => self.ipv4_dst_blacklist.write(),
-        };
-        map_wrapper.add(ip, port)
-    }
-
-    pub fn add_ipv6_list(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV6,
-    ) -> Result<(), Error> {
-        let ip: u128 = (*address.ip()).to_bits().to_be();
-        let port = address.port();
-        let mut map_wrapper = match (direction, list_type) {
-            (FlowDirection::Source, ListType::White) => self.ipv6_src_whitelist.write(),
-            (FlowDirection::Source, ListType::Black) => self.ipv6_src_blacklist.write(),
-            (FlowDirection::Destination, ListType::White) => self.ipv6_dst_whitelist.write(),
-            (FlowDirection::Destination, ListType::Black) => self.ipv6_dst_blacklist.write(),
-        };
-        map_wrapper.add(ip, port)
-    }
-
-    pub fn remove_ipv4_list(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV4,
-    ) -> Result<(), Error> {
-        let ip: u32 = (*address.ip()).to_bits().to_be();
-        let port = address.port();
-        let mut map_wrapper = match (direction, list_type) {
-            (FlowDirection::Source, ListType::White) => self.ipv4_src_whitelist.write(),
-            (FlowDirection::Source, ListType::Black) => self.ipv4_src_blacklist.write(),
-            (FlowDirection::Destination, ListType::White) => self.ipv4_dst_whitelist.write(),
-            (FlowDirection::Destination, ListType::Black) => self.ipv4_dst_blacklist.write(),
-        };
-        map_wrapper.remove(ip, port)
-    }
-
-    pub fn remove_ipv6_list(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV6,
-    ) -> Result<(), Error> {
-        let ip: u128 = (*address.ip()).to_bits().to_be();
-        let port = address.port();
-        let mut map_wrapper = match (direction, list_type) {
-            (FlowDirection::Source, ListType::White) => self.ipv6_src_whitelist.write(),
-            (FlowDirection::Source, ListType::Black) => self.ipv6_src_blacklist.write(),
-            (FlowDirection::Destination, ListType::White) => self.ipv6_dst_whitelist.write(),
-            (FlowDirection::Destination, ListType::Black) => self.ipv6_dst_blacklist.write(),
-        };
-        map_wrapper.remove(ip, port)
+    pub fn write_entry(&self, key: &AclKey, entry: Option<&AclEntry>) -> Result<(), Error> {
+        let rule = entry.map(port_rule_for).transpose()?;
+        match key.ip {
+            IpAddr::V4(ip) => {
+                let mut map_wrapper = match (key.direction, key.list_type) {
+                    (FlowDirection::Source, ListType::White) => self.ipv4_src_whitelist.write(),
+                    (FlowDirection::Source, ListType::Black) => self.ipv4_src_blacklist.write(),
+                    (FlowDirection::Destination, ListType::White) => self.ipv4_dst_whitelist.write(),
+                    (FlowDirection::Destination, ListType::Black) => self.ipv4_dst_blacklist.write(),
+                };
+                map_wrapper.write(ip.to_bits().to_be(), rule)
+            }
+            IpAddr::V6(ip) => {
+                let mut map_wrapper = match (key.direction, key.list_type) {
+                    (FlowDirection::Source, ListType::White) => self.ipv6_src_whitelist.write(),
+                    (FlowDirection::Source, ListType::Black) => self.ipv6_src_blacklist.write(),
+                    (FlowDirection::Destination, ListType::White) => self.ipv6_dst_whitelist.write(),
+                    (FlowDirection::Destination, ListType::Black) => self.ipv6_dst_blacklist.write(),
+                };
+                map_wrapper.write(ip.to_bits().to_be(), rule)
+            }
+        }
     }
 }
 
@@ -151,41 +108,13 @@ impl AccessControlAdminPort for AccessControl {
         self.get_ipv6_list(direction, list_type)
     }
 
-    fn add_ipv4_list(&self, direction: FlowDirection, list_type: ListType, address: SocketAddrV4) -> Result<(), Error> {
-        self.add_ipv4_list(direction, list_type, address)
-    }
-
-    fn add_ipv6_list(&self, direction: FlowDirection, list_type: ListType, address: SocketAddrV6) -> Result<(), Error> {
-        self.add_ipv6_list(direction, list_type, address)
-    }
-
-    fn remove_ipv4_list(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV4,
-    ) -> Result<(), Error> {
-        self.remove_ipv4_list(direction, list_type, address)
-    }
-
-    fn remove_ipv6_list(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV6,
-    ) -> Result<(), Error> {
-        self.remove_ipv6_list(direction, list_type, address)
+    fn write_entry(&self, key: &AclKey, entry: Option<&AclEntry>) -> Result<(), Error> {
+        self.write_entry(key, entry)
     }
 }
 
 struct MapWrapper<T> {
     map: Option<AyaHashMap<MapData, T, PortRule>>,
-}
-
-enum PortRuleRemoval {
-    Unchanged,
-    Update,
-    Delete,
 }
 
 impl<T: NativeConvert + Pod> MapWrapper<T> {
@@ -209,67 +138,34 @@ impl<T: NativeConvert + Pod> MapWrapper<T> {
             .collect()
     }
 
-    fn add(&mut self, ip: T, port: Port) -> Result<(), Error> {
+    fn write(&mut self, ip: T, rule: Option<PortRule>) -> Result<(), Error> {
         let Some(map) = self.map.as_mut() else {
             return Err(EbpfError::NotLoaded.into());
         };
-        if port == 0 {
-            map.insert(&ip, &PortRule::new_match_all(), 0)
-                .map_err(EbpfError::MapOperationError)?;
-            return Ok(());
-        }
-
-        let mut rule = map.get(&ip, 0).unwrap_or_else(|_| PortRule::new_empty());
-
-        if rule.is_match_all() {
-            return Ok(());
-        }
-
-        if !rule.add_port(port) {
-            Err(EbpfError::RuleReachLimit)?;
-        }
-
-        map.insert(&ip, &rule, 0).map_err(EbpfError::MapOperationError)?;
-        Ok(())
-    }
-
-    fn remove(&mut self, ip: T, port: Port) -> Result<(), Error> {
-        let Some(map) = self.map.as_mut() else {
-            return Err(EbpfError::NotLoaded.into());
-        };
-        if port == 0 {
-            map.remove(&ip).map_err(EbpfError::MapOperationError)?;
-            return Ok(());
-        }
-
-        let mut rule = map.get(&ip, 0).map_err(|_| EbpfError::IpDoesNotExist)?;
-        match remove_port_from_rule(&mut rule, port) {
-            PortRuleRemoval::Unchanged => {}
-            PortRuleRemoval::Delete => {
-                map.remove(&ip).map_err(EbpfError::MapOperationError)?;
-            }
-            PortRuleRemoval::Update => {
-                map.insert(&ip, &rule, 0).map_err(EbpfError::MapOperationError)?;
+        match rule {
+            Some(rule) => map.insert(&ip, &rule, 0).map_err(EbpfError::MapOperationError)?,
+            None => {
+                if map.get(&ip, 0).is_ok() {
+                    map.remove(&ip).map_err(EbpfError::MapOperationError)?;
+                }
             }
         }
         Ok(())
     }
 }
 
-fn remove_port_from_rule(rule: &mut PortRule, port: Port) -> PortRuleRemoval {
-    if rule.is_match_all() {
-        return if port == 0 {
-            PortRuleRemoval::Delete
-        } else {
-            PortRuleRemoval::Unchanged
-        };
-    }
-
-    rule.remove_port(port);
-    if rule.is_empty() {
-        PortRuleRemoval::Delete
-    } else {
-        PortRuleRemoval::Update
+fn port_rule_for(entry: &AclEntry) -> Result<PortRule, Error> {
+    match entry {
+        AclEntry::MatchAll => Ok(PortRule::new_match_all()),
+        AclEntry::Ports(ports) => {
+            let mut rule = PortRule::new_empty();
+            for port in ports {
+                if !rule.add_port(*port) {
+                    Err(EbpfError::RuleReachLimit)?;
+                }
+            }
+            Ok(rule)
+        }
     }
 }
 
@@ -278,21 +174,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removing_specific_port_from_match_all_rule_is_noop() {
-        let mut rule = PortRule::new_match_all();
+    fn match_all_entry_becomes_match_all_rule() {
+        let rule = port_rule_for(&AclEntry::MatchAll).expect("match-all rule");
 
-        let removal = remove_port_from_rule(&mut rule, 443);
-
-        assert!(matches!(removal, PortRuleRemoval::Unchanged));
         assert!(rule.is_match_all());
     }
 
     #[test]
-    fn removing_port_zero_from_match_all_rule_deletes_rule() {
-        let mut rule = PortRule::new_match_all();
+    fn port_entry_becomes_port_rule() {
+        let rule = port_rule_for(&AclEntry::Ports(vec![22, 443])).expect("port rule");
 
-        let removal = remove_port_from_rule(&mut rule, 0);
-
-        assert!(matches!(removal, PortRuleRemoval::Delete));
+        assert!(!rule.is_match_all());
+        assert_eq!(rule.to_port_vec(), vec![22, 443]);
     }
 }

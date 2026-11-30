@@ -1,4 +1,5 @@
 use macros::config_settings;
+use net_guardia_abi::define::setting::MAX_RULES;
 
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
@@ -12,8 +13,6 @@ pub struct SoarConfig {
     pub max_ttl_secs: u64,
     #[setting(key = "soar_handle_concurrency", default = "16")]
     pub handle_concurrency: usize,
-    #[setting(key = "soar_max_pending_unblock_retries", default = "5")]
-    pub max_pending_unblock_retries: i64,
     #[setting(key = "soar_default_block_ttl_secs", default = "1800")]
     pub default_block_ttl_secs: u64,
     #[setting(key = "soar_default_rate_limit_factor", default = "0.5")]
@@ -53,12 +52,11 @@ impl SoarConfig {
             self.rate_limit_cmd_channel_capacity > 0,
             "soar.rate_limit_cmd_channel_capacity",
         )?;
-        require_config_field(self.max_auto_block_cap > 0, "soar.max_auto_block_cap")?;
-        require_config_field(self.max_ttl_secs > 0, "soar.max_ttl_secs")?;
         require_config_field(
-            self.max_pending_unblock_retries >= 0,
-            "soar.max_pending_unblock_retries",
+            self.max_auto_block_cap > 0 && usize::try_from(self.max_auto_block_cap).is_ok_and(|cap| cap <= MAX_RULES),
+            "soar.max_auto_block_cap",
         )?;
+        require_config_field(self.max_ttl_secs > 0, "soar.max_ttl_secs")?;
         require_config_field(self.default_block_ttl_secs > 0, "soar.default_block_ttl_secs")?;
         require_config_field(
             self.default_block_ttl_secs <= self.max_ttl_secs,
@@ -106,7 +104,19 @@ impl SoarConfig {
 
 #[cfg(test)]
 mod tests {
+    use net_guardia_abi::define::setting::MAX_RULES;
+
     use super::SoarConfig;
+
+    #[test]
+    fn auto_block_cap_is_bounded_by_acl_map_capacity() {
+        let mut cfg = SoarConfig::defaults();
+        cfg.max_auto_block_cap = u32::try_from(MAX_RULES).expect("MAX_RULES fits u32");
+        assert!(cfg.validate().is_ok());
+
+        cfg.max_auto_block_cap += 1;
+        assert!(cfg.validate().is_err());
+    }
 
     #[test]
     fn negative_fallback_cooldown_is_invalid() {
@@ -121,7 +131,7 @@ mod tests {
         let invalid_cases: [fn(&mut SoarConfig); 9] = [
             |cfg: &mut SoarConfig| cfg.max_auto_block_cap = 0,
             |cfg: &mut SoarConfig| cfg.max_ttl_secs = 0,
-            |cfg: &mut SoarConfig| cfg.max_pending_unblock_retries = -1,
+            |cfg: &mut SoarConfig| cfg.max_auto_block_cap = u32::MAX,
             |cfg: &mut SoarConfig| cfg.default_block_ttl_secs = 0,
             |cfg: &mut SoarConfig| cfg.default_rate_limit_factor = 0.0,
             |cfg: &mut SoarConfig| cfg.default_rate_limit_ttl_secs = 0,

@@ -1,45 +1,42 @@
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use macros::log;
 
 use crate::common::log::data_plane::DataPlaneLog;
+use crate::core::data_plane::acl_policy::AclPolicyOwner;
+use crate::domain::data_plane::acl_policy::AclKey;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::error::EbpfError;
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::list_type::ListType;
 use crate::interface::data_plane::access_control_admin::AccessControlAdminPort;
-use crate::interface::data_plane::acl::AclRepo;
 use crate::interface::data_plane::enforcement::GeoEnforcementPort;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
 use crate::interface::error::Error;
 
 pub struct AclService {
-    acl_repo: Arc<dyn AclRepo>,
+    acl_policy: Arc<AclPolicyOwner>,
     enforcement_repo: Arc<dyn GeoEnforcementPort>,
-    access_control: Arc<dyn AccessControlAdminPort>,
     geo_block: Arc<dyn GeoBlockPort>,
 }
 
 impl AclService {
     pub fn new(
-        acl_repo: Arc<dyn AclRepo>,
+        acl_policy: Arc<AclPolicyOwner>,
         enforcement_repo: Arc<dyn GeoEnforcementPort>,
-        access_control: Arc<dyn AccessControlAdminPort>,
         geo_block: Arc<dyn GeoBlockPort>,
     ) -> Self {
         Self {
-            acl_repo,
+            acl_policy,
             enforcement_repo,
-            access_control,
             geo_block,
         }
     }
 
-    pub async fn restore(&self) {
+    pub async fn restore(&self) -> bool {
         self.restore_geo_countries().await;
-        self.restore_acl_rules().await;
+        self.acl_policy.restore().await
     }
 
     async fn restore_geo_countries(&self) {
@@ -53,158 +50,26 @@ impl AclService {
         }
     }
 
-    async fn restore_acl_rules(&self) {
-        let rules = match self.acl_repo.list_acl_rules().await {
-            Ok(r) => r,
-            Err(_) => return,
-        };
-        let mut restored = 0u32;
-        for rule in &rules {
-            let result = match rule.ip_version {
-                IpVersion::V4 => match rule.ip_address.parse::<Ipv4Addr>() {
-                    Ok(addr) => self.access_control.add_ipv4_list(
-                        rule.direction,
-                        rule.list_type,
-                        SocketAddrV4::new(addr, rule.port),
-                    ),
-                    Err(e) => {
-                        log!(DataPlaneLog::AclIpv4ParseFailed(rule.ip_address.clone(), e.to_string()));
-                        continue;
-                    }
-                },
-                IpVersion::V6 => match rule.ip_address.parse::<Ipv6Addr>() {
-                    Ok(addr) => self.access_control.add_ipv6_list(
-                        rule.direction,
-                        rule.list_type,
-                        SocketAddrV6::new(addr, rule.port, 0, 0),
-                    ),
-                    Err(e) => {
-                        log!(DataPlaneLog::AclIpv6ParseFailed(rule.ip_address.clone(), e.to_string()));
-                        continue;
-                    }
-                },
-            };
-            if let Err(e) = result {
-                log!(DataPlaneLog::AclRuleRestoreFailed(
-                    rule.direction.as_str().to_string(),
-                    rule.list_type.as_str().to_string(),
-                    rule.ip_address.clone(),
-                    rule.port,
-                    e.to_string()
-                ));
-            } else {
-                restored += 1;
-            }
-        }
-        if restored > 0 {
-            log!(DataPlaneLog::AclRulesRestored(restored as usize));
-        }
-    }
-
-    pub async fn add_ipv4(
+    pub async fn add_rule(
         &self,
         direction: FlowDirection,
         list_type: ListType,
-        address: SocketAddrV4,
+        address: SocketAddr,
     ) -> Result<(), Error> {
-        self.access_control.add_ipv4_list(direction, list_type, address)?;
-        if let Err(e) = self
-            .acl_repo
-            .insert_acl_rule(
-                IpVersion::V4,
-                direction,
-                list_type,
-                &address.ip().to_string(),
-                address.port(),
-                should_preserve_active_soar_blocks(direction, list_type),
-            )
+        self.acl_policy
+            .add_operator_rule(acl_key(direction, list_type, address), address.port())
             .await
-        {
-            if let Err(rollback_err) = self.access_control.remove_ipv4_list(direction, list_type, address) {
-                log!(EbpfError::RollbackFailed(rollback_err));
-            }
-            return Err(e);
-        }
-        Ok(())
     }
 
-    pub async fn add_ipv6(
+    pub async fn remove_rule(
         &self,
         direction: FlowDirection,
         list_type: ListType,
-        address: SocketAddrV6,
+        address: SocketAddr,
     ) -> Result<(), Error> {
-        self.access_control.add_ipv6_list(direction, list_type, address)?;
-        if let Err(e) = self
-            .acl_repo
-            .insert_acl_rule(
-                IpVersion::V6,
-                direction,
-                list_type,
-                &address.ip().to_string(),
-                address.port(),
-                should_preserve_active_soar_blocks(direction, list_type),
-            )
+        self.acl_policy
+            .remove_operator_rule(acl_key(direction, list_type, address), address.port())
             .await
-        {
-            if let Err(rollback_err) = self.access_control.remove_ipv6_list(direction, list_type, address) {
-                log!(EbpfError::RollbackFailed(rollback_err));
-            }
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    pub async fn remove_ipv4(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV4,
-    ) -> Result<(), Error> {
-        self.access_control.remove_ipv4_list(direction, list_type, address)?;
-        if let Err(e) = self
-            .acl_repo
-            .delete_acl_rule(
-                IpVersion::V4,
-                direction,
-                list_type,
-                &address.ip().to_string(),
-                address.port(),
-            )
-            .await
-        {
-            if let Err(rollback_err) = self.access_control.add_ipv4_list(direction, list_type, address) {
-                log!(EbpfError::RollbackFailed(rollback_err));
-            }
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    pub async fn remove_ipv6(
-        &self,
-        direction: FlowDirection,
-        list_type: ListType,
-        address: SocketAddrV6,
-    ) -> Result<(), Error> {
-        self.access_control.remove_ipv6_list(direction, list_type, address)?;
-        if let Err(e) = self
-            .acl_repo
-            .delete_acl_rule(
-                IpVersion::V6,
-                direction,
-                list_type,
-                &address.ip().to_string(),
-                address.port(),
-            )
-            .await
-        {
-            if let Err(rollback_err) = self.access_control.add_ipv6_list(direction, list_type, address) {
-                log!(EbpfError::RollbackFailed(rollback_err));
-            }
-            return Err(e);
-        }
-        Ok(())
     }
 
     pub async fn block_geo_countries(&self, codes: &[String]) -> Result<u64, Error> {
@@ -240,7 +105,7 @@ impl AclService {
     }
 
     pub fn access_control(&self) -> &dyn AccessControlAdminPort {
-        self.access_control.as_ref()
+        self.acl_policy.access_control()
     }
 }
 
@@ -252,8 +117,12 @@ fn current_geo_set(geo_block: &dyn GeoBlockPort) -> HashSet<String> {
         .collect()
 }
 
-fn should_preserve_active_soar_blocks(direction: FlowDirection, list_type: ListType) -> bool {
-    direction == FlowDirection::Source && list_type == ListType::Black
+fn acl_key(direction: FlowDirection, list_type: ListType, address: SocketAddr) -> AclKey {
+    AclKey {
+        direction,
+        list_type,
+        ip: address.ip(),
+    }
 }
 
 fn normalize_geo_codes(codes: &[String]) -> Result<Vec<String>, Error> {
