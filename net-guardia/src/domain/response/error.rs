@@ -38,20 +38,8 @@ traceable! {
         WebhookMissingParam { param: String } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Webhook URL has no host")]
-        WebhookUrlNoHost => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Webhook URL scheme '{scheme}' is not supported")]
         WebhookUnsupportedScheme { scheme: String } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Webhook DNS resolution returned no addresses for '{host}'")]
-        WebhookDnsEmpty { host: String } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Webhook SSRF blocked: host '{host}' resolves to non-public IP {ip}")]
-        WebhookSsrfBlocked { host: String, ip: String } => tracing::Level::WARN,
 
         #[no_source]
         #[error("Webhook returned non-success HTTP status: {status}")]

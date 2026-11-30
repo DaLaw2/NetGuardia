@@ -49,7 +49,7 @@ pub async fn build_response(
         data_plane.ebpf_services.access_control.clone(),
     ));
     let email_sender_factory: Arc<dyn EmailSenderFactory> = Arc::new(SmtpClientFactory);
-    let webhook_sender = Arc::new(ReqwestWebhookSender);
+    let webhook_sender = Arc::new(ReqwestWebhookSender::new()?);
     let rate_limit_port: Arc<dyn RateLimitPort> = data_plane.ebpf_services.rate_limit.clone();
     let rate_limit_channel = foundation.app_config.load().soar.rate_limit_cmd_channel_capacity;
     let (rate_limit_owner, rate_limit_owner_runner) =
