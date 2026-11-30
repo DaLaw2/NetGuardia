@@ -6,6 +6,9 @@ loggable! {
         #[error("Dropped {count} new-connection events for beaconing: channel full")]
         ConnectionFeedDropped { count: u64 } => tracing::Level::WARN,
 
+        #[error("Dropped {count} packets for flow tracking: flow feed lanes full")]
+        FlowFeedDropped { count: u64 } => tracing::Level::WARN,
+
         #[error("ML models loaded - {info}")]
         ModelsLoaded { info: String } => tracing::Level::INFO,
 

@@ -82,8 +82,14 @@ pub async fn start_data_plane(system: &mut System) -> Result<(), SystemError> {
 }
 
 pub fn start_inference(system: &mut System) -> Result<(), SystemError> {
-    let engine = system.runtime()?.detection.inference_runtime.run();
+    let inference_runtime = &system.runtime()?.detection.inference_runtime;
+    let engine = inference_runtime.run();
+    let packet_feed = inference_runtime.start_packet_feed();
     system.lifecycle.register(engine);
+    match packet_feed {
+        Ok(worker) => system.lifecycle.register(worker),
+        Err(err) => log!(err),
+    }
     Ok(())
 }
 

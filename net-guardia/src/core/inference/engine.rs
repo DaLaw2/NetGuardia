@@ -14,6 +14,7 @@ use crate::core::inference::aggregator::AttackAggregator;
 use crate::core::inference::connection_feed::ConnectionFeed;
 use crate::core::inference::flow_tracker::ClaimCandidate;
 use crate::core::inference::flow_tracker::FlowTracker;
+use crate::core::inference::packet_feed::PacketFeed;
 use crate::domain::common::config::constants::KNOWN_C2_PORTS;
 use crate::domain::detection::flow_features::FlowFeatures;
 use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
@@ -42,6 +43,7 @@ pub struct EngineConfig {
 
 pub struct Engine {
     tracker: Arc<FlowTracker>,
+    packet_feed: Arc<PacketFeed>,
     inference_pipeline: Arc<Inference>,
     aggregator: AttackAggregator,
     drift_detector: DriftDetectorHandle,
@@ -59,6 +61,7 @@ pub struct Engine {
 pub struct FlowTracking {
     pub limits: FlowLimits,
     pub connection_feed: Arc<ConnectionFeed>,
+    pub feed_lane_capacity: usize,
 }
 
 impl Engine {
@@ -73,6 +76,7 @@ impl Engine {
         let FlowTracking {
             limits: flow_limits,
             connection_feed,
+            feed_lane_capacity,
         } = flow_tracking;
         let interval_secs = engine_config.inference_interval_secs.max(1);
         let ticks_per_window = engine_config.aggregator_window_secs / interval_secs;
@@ -85,9 +89,11 @@ impl Engine {
             flow_limits,
             Some(connection_feed.clone()),
         ));
+        let packet_feed = Arc::new(PacketFeed::new(tracker.clone(), feed_lane_capacity));
 
         Self {
             tracker,
+            packet_feed,
             inference_pipeline,
             aggregator,
             drift_detector,
@@ -108,8 +114,12 @@ impl Engine {
         &self.tracker
     }
 
+    pub fn packet_feed(&self) -> &Arc<PacketFeed> {
+        &self.packet_feed
+    }
+
     pub fn packet_sink(&self) -> Arc<dyn PacketSink> {
-        self.tracker.clone()
+        self.packet_feed.clone()
     }
 
     pub fn inference_interval_secs(&self) -> u64 {
@@ -196,6 +206,10 @@ impl Engine {
         let dropped_connections = self.connection_feed.take_dropped();
         if dropped_connections > 0 {
             log!(MLLog::ConnectionFeedDropped(dropped_connections));
+        }
+        let dropped_packets = self.packet_feed.take_dropped();
+        if dropped_packets > 0 {
+            log!(MLLog::FlowFeedDropped(dropped_packets));
         }
 
         let total_count = self.tracker.flow_count();

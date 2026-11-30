@@ -8,6 +8,9 @@ traceable! {
         #[error("Initialize Machine Learning detection failed")]
         InitializeFailed => tracing::Level::ERROR,
 
+        #[error("Failed to spawn the flow feed thread: {err}")]
+        FlowFeedSpawnFailed => tracing::Level::ERROR,
+
         #[error("Failed to load ONNX model from {path:?}: {err}")]
         ModelLoadFailed { path: PathBuf } => tracing::Level::ERROR,
 

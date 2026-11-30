@@ -167,6 +167,7 @@ impl InferenceRuntime {
             FlowTracking {
                 limits: flow_limits,
                 connection_feed,
+                feed_lane_capacity: config.ml.inference.flow_feed_lane_capacity,
             },
             flow_trace_sink,
         ));
@@ -190,6 +191,11 @@ impl InferenceRuntime {
             ml_engine.run(shutdown_rx).await;
         });
         Worker::task("inference_engine", shutdown_tx, handle)
+    }
+
+    /// Starts the thread that moves packets from the forwarding lanes into the flow table.
+    pub fn start_packet_feed(&self) -> Result<Worker, MLError> {
+        self.ml_engine.packet_feed().start()
     }
 }
 
