@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use parking_lot::Mutex;
@@ -642,21 +643,22 @@ async fn fallback_does_not_record_cooldown_when_block_fails() {
     let engine = test_engine(mock.clone()).await;
     let event = test_event(0.95, None, "1.2.3.4", false);
 
-    engine
+    let failed = engine
         .execute_fallback(&event)
         .await
         .expect("fallback should persist execution");
-
-    assert!(
-        !engine.is_cooldown_active(-1, &event.source_ip, 60),
-        "failed fallback block must not suppress a later retry"
-    );
+    assert_eq!(failed, FallbackOutcome::BlockFailed);
 
     mock.should_fail.store(false, Ordering::SeqCst);
-    engine
+    let retried = engine
         .execute_fallback(&event)
         .await
         .expect("retry should run after failure");
+    assert_eq!(
+        retried,
+        FallbackOutcome::Blocked,
+        "failed fallback block must not suppress a later retry"
+    );
 
     assert_eq!(mock.blocked_ips.lock().as_slice(), &[event.source_ip]);
 }
@@ -849,4 +851,27 @@ async fn low_confidence_untriggered_event_is_not_blocked() {
         }
     );
     assert!(mock.blocked_ips.lock().is_empty());
+}
+
+#[tokio::test]
+async fn cooldown_claim_is_exclusive_until_released() {
+    let engine = test_engine(Arc::new(MockAccessControl::new())).await;
+
+    let claimed_at = engine
+        .matcher
+        .try_claim_cooldown(7, "198.51.100.5", 60)
+        .expect("first claim succeeds");
+    assert!(engine.matcher.try_claim_cooldown(7, "198.51.100.5", 60).is_none());
+    assert!(engine.matcher.try_claim_cooldown(7, "198.51.100.6", 60).is_some());
+
+    engine.matcher.release_cooldown(7, "198.51.100.5", Instant::now());
+    assert!(
+        engine.matcher.try_claim_cooldown(7, "198.51.100.5", 60).is_none(),
+        "release with a stale claim must not clear the cooldown"
+    );
+
+    engine.matcher.release_cooldown(7, "198.51.100.5", claimed_at);
+    assert!(engine.matcher.try_claim_cooldown(7, "198.51.100.5", 60).is_some());
+    assert!(engine.matcher.try_claim_cooldown(8, "198.51.100.5", 0).is_some());
+    assert!(engine.matcher.try_claim_cooldown(8, "198.51.100.5", 0).is_some());
 }

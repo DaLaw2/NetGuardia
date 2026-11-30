@@ -30,16 +30,20 @@ impl SoarEngine {
     }
 
     pub async fn execute_playbook(&self, playbook: &Playbook, event: &ThreatDetectedEvent) -> Result<(), Error> {
-        if self.is_cooldown_active(playbook.id, &event.source_ip, playbook.cooldown_secs) {
-            log!(SoarLog::CooldownActive(playbook.name.clone(), event.source_ip.clone()));
-            return Ok(());
-        }
-
         if self.matcher.admin_whitelist.load().contains(&event.source_ip) {
             log!(SoarLog::WhitelistSkipped(
                 event.source_ip.clone(),
                 playbook.name.clone()
             ));
+            return Ok(());
+        }
+
+        if self
+            .matcher
+            .try_claim_cooldown(playbook.id, &event.source_ip, playbook.cooldown_secs)
+            .is_none()
+        {
+            log!(SoarLog::CooldownActive(playbook.name.clone(), event.source_ip.clone()));
             return Ok(());
         }
 
@@ -62,8 +66,6 @@ impl SoarEngine {
                 ));
             }
         }
-
-        self.record_cooldown(playbook.id, &event.source_ip);
 
         let actions_json = serde_json::to_string(&action_results).map_err(CodecError::SerializeFailed)?;
         self.db
@@ -336,14 +338,14 @@ impl SoarEngine {
             ));
             return Ok(FallbackOutcome::BelowConfidence);
         }
-        if self.is_cooldown_active(
+        let Some(claimed_at) = self.matcher.try_claim_cooldown(
             FALLBACK_PLAYBOOK_ID,
             &event.source_ip,
             fallback_cfg.fallback_cooldown_secs,
-        ) {
+        ) else {
             log!(SoarLog::CooldownActive("fallback".to_string(), event.source_ip.clone()));
             return Ok(FallbackOutcome::CooldownSkipped);
-        }
+        };
         let fake_action = PlaybookAction {
             action_order: 1,
             action_type: ActionType::BlockIp,
@@ -359,9 +361,10 @@ impl SoarEngine {
             Err(e) => serde_json::json!({"action": "block_ip", "status": "error", "message": e.to_string()}),
         };
         let outcome = if block_result.is_ok() {
-            self.record_cooldown(FALLBACK_PLAYBOOK_ID, &event.source_ip);
             FallbackOutcome::Blocked
         } else {
+            self.matcher
+                .release_cooldown(FALLBACK_PLAYBOOK_ID, &event.source_ip, claimed_at);
             FallbackOutcome::BlockFailed
         };
         let actions_json = serde_json::to_string(&[result_json]).map_err(CodecError::SerializeFailed)?;

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use macros::log;
 
 use crate::core::response::frequency::FrequencyTracker;
@@ -117,26 +118,33 @@ impl PlaybookMatcher {
         result.met
     }
 
-    pub fn is_cooldown_active(&self, playbook_id: i64, source_ip: &str, cooldown_secs: i64) -> bool {
+    pub fn try_claim_cooldown(&self, playbook_id: i64, source_ip: &str, cooldown_secs: i64) -> Option<Instant> {
         let key = CooldownKey {
             playbook_id,
             source_ip: source_ip.to_string(),
         };
-        if let Some(last_exec) = self.cooldowns.get(&key) {
-            let elapsed = last_exec.elapsed();
-            if elapsed.as_secs() < cooldown_secs.max(0) as u64 {
-                return true;
+        let window = Duration::from_secs(u64::try_from(cooldown_secs).unwrap_or(0));
+        let now = Instant::now();
+        match self.cooldowns.entry(key) {
+            Entry::Occupied(mut last_exec) => {
+                if now.saturating_duration_since(*last_exec.get()) < window {
+                    return None;
+                }
+                last_exec.insert(now);
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(now);
             }
         }
-        false
+        Some(now)
     }
 
-    pub fn record_cooldown(&self, playbook_id: i64, source_ip: &str) {
+    pub fn release_cooldown(&self, playbook_id: i64, source_ip: &str, claimed_at: Instant) {
         let key = CooldownKey {
             playbook_id,
             source_ip: source_ip.to_string(),
         };
-        self.cooldowns.insert(key, Instant::now());
+        self.cooldowns.remove_if(&key, |_, last_exec| *last_exec == claimed_at);
     }
 
     pub fn cleanup_expired_cooldowns(&self) {
