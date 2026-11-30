@@ -27,6 +27,7 @@ use crate::core::inference::drift_detector::{DriftDetectorHandle, DriftDetectorR
 use crate::core::inference::inference_runtime::InferenceRuntime;
 use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_promotion::PromoteGate;
+use crate::core::notification::alert_dispatcher::AlertDeliveryWorker;
 use crate::core::reporting::email_scheduler::ReportScheduler;
 use crate::core::reporting::report_delivery::ReportDeliveryService;
 use crate::core::reporting::report_generation::ReportGenerationService;
@@ -138,6 +139,7 @@ pub struct ResponseRuntime {
     pub soar_engine: Arc<SoarEngine>,
     pub rate_limit_owner_runner: Option<RateLimitOwnerRunner>,
     pub ttl_scheduler: Option<TtlScheduler>,
+    pub alert_delivery_worker: Option<AlertDeliveryWorker>,
     pub geoip: Option<Arc<dyn GeoLookup>>,
 }
 

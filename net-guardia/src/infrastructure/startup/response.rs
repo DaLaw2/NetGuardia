@@ -16,6 +16,7 @@ use crate::core::data_plane::acl_service::AclService;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
 use crate::core::data_plane::protocol_filter_service::ProtocolFilterService;
 use crate::core::data_plane::rate_limit_service::RateLimitService;
+use crate::core::notification::alert_dispatcher::{AlertDeliveryDeps, AlertDispatcher};
 use crate::core::response::engine::{SoarEngine, SoarEngineDeps};
 use crate::core::response::playbook_service::PlaybookService;
 use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
@@ -36,6 +37,7 @@ use crate::interface::data_plane::rate_limit_api::RateLimitPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
+use crate::interface::response::alert_dispatch::AlertDispatchPort;
 use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory};
 use crate::interface::response::soar::SoarControlRepo;
 use crate::interface::system::config_repo::ConfigRepo;
@@ -52,7 +54,15 @@ pub async fn build_response(
         data_plane.ebpf_services.access_control.clone(),
     ));
     let email_sender_factory: Arc<dyn EmailSenderFactory> = Arc::new(SmtpClientFactory);
-    let webhook_sender = Arc::new(ReqwestWebhookSender);
+    let (alert_dispatcher, alert_delivery_worker) = AlertDispatcher::new(AlertDeliveryDeps {
+        config: foundation.app_config.clone(),
+        telegram: alert_notifier,
+        geoip: geoip.clone(),
+        email_sender_factory: email_sender_factory.clone(),
+        secrets: Some(foundation.secret_store_port.clone()),
+        webhook_sender: Arc::new(ReqwestWebhookSender),
+    });
+    let alert_dispatch: Arc<dyn AlertDispatchPort> = Arc::new(alert_dispatcher);
     let rate_limit_port: Arc<dyn RateLimitPort> = data_plane.ebpf_services.rate_limit.clone();
     let rate_limit_channel = foundation.app_config.load().soar.rate_limit_cmd_channel_capacity;
     let (rate_limit_owner, rate_limit_owner_runner) =
@@ -62,13 +72,9 @@ pub async fn build_response(
             db: foundation.database.clone() as Arc<dyn SoarControlRepo>,
             config: foundation.app_config.clone(),
             access_control: access_control_port.clone(),
-            alert_notifier: alert_notifier.clone(),
-            geoip: geoip.clone(),
+            alert_dispatch,
             rate_limit: Some(rate_limit_owner),
             enforce_level_cache: identity.enforce_level_cache.clone(),
-            secrets: Some(foundation.secret_store_port.clone()),
-            email_sender_factory: email_sender_factory.clone(),
-            webhook_sender,
         })
         .await?,
     );
@@ -142,6 +148,7 @@ pub async fn build_response(
         soar_engine,
         rate_limit_owner_runner: Some(rate_limit_owner_runner),
         ttl_scheduler: Some(ttl_scheduler),
+        alert_delivery_worker: Some(alert_delivery_worker),
         geoip,
     })
 }
