@@ -11,8 +11,6 @@ use crate::domain::identity::validation::{validate_password, validate_username};
 use crate::interface::identity::auth_repo::IdentityAuthRepo;
 use crate::interface::identity::password_hasher::PasswordHasher;
 
-pub const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dW5rbm93bg$QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
-
 pub struct AuthService {
     db: Arc<dyn IdentityAuthRepo>,
     password_hasher: Arc<dyn PasswordHasher>,
@@ -52,7 +50,6 @@ impl AuthService {
         let user = match self.db.find_user(username).await {
             Ok(Some(u)) => u,
             _ => {
-                let _ = self.password_hasher.verify_password(raw_password, DUMMY_HASH);
                 if let Err(e) = self.db.record_login_failure(username).await {
                     log!(AuthError::LoginFailureTrackingError(e));
                 }

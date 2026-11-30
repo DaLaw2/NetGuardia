@@ -444,19 +444,6 @@ mod tests {
     use crate::domain::identity::validation::{validate_password, validate_username};
 
     #[test]
-    fn test_dummy_hash_is_valid_argon2() {
-        use argon2::password_hash::PasswordHash;
-
-        use crate::core::identity::auth_service::DUMMY_HASH;
-        let parsed = PasswordHash::new(DUMMY_HASH);
-        assert!(
-            parsed.is_ok(),
-            "DUMMY_HASH should be a valid Argon2 hash format, got error: {:?}",
-            parsed.err()
-        );
-    }
-
-    #[test]
     fn parse_permissions_rejects_invalid_json() {
         let err = parse_permissions("{bad json").expect_err("invalid permissions JSON should fail");
 
