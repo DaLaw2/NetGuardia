@@ -75,12 +75,5 @@ traceable! {
         #[no_source]
         #[error("{reason}")]
         ValidationFailed { reason: String } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Rate-limit owner task is unavailable (channel closed)")]
-        RateLimitOwnerUnavailable => tracing::Level::ERROR,
-
-        #[error("Rate-limit owner blocking task panicked or was cancelled: {err}")]
-        RateLimitOwnerJoinFailed => tracing::Level::ERROR,
     }
 }

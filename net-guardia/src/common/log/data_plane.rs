@@ -48,6 +48,15 @@ loggable! {
         #[error("Failed to roll back rate limit '{key}': {error}")]
         RateLimitRollbackFailed { key: String, error: String } => tracing::Level::ERROR,
 
+        #[error("SOAR adjust_rate_limit: factor={factor}, ttl={ttl_secs}s, trigger=IP {ip} ({attack_type}). {details}")]
+        RateLimitAdjusted { factor: String, ttl_secs: u64, ip: String, attack_type: String, details: String } => tracing::Level::INFO,
+
+        #[error("SOAR rate limit adjustment expired; operator baseline restored")]
+        RateLimitAdjustmentRestored => tracing::Level::INFO,
+
+        #[error("SOAR rate limit restoration failed: {error}")]
+        RateLimitAdjustmentRestoreFailed { error: String } => tracing::Level::ERROR,
+
         #[error("Failed to parse ACL address '{address}': {error}")]
         AclAddressParseFailed { address: String, error: String } => tracing::Level::WARN,
 

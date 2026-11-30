@@ -1,7 +1,7 @@
 use macros::log;
 
+use crate::core::data_plane::rate_limit_owner::RestoreOutcome;
 use crate::core::response::engine::SoarEngine;
-use crate::core::response::rate_limit_owner::RestoreOutcome;
 use crate::domain::common::event::ThreatDetectedEvent;
 use crate::domain::response::log::SoarLog;
 use crate::domain::response::outcome::ThreatHandleOutcome;

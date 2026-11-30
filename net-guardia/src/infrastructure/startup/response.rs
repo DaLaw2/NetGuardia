@@ -15,10 +15,10 @@ use crate::core::data_plane::acl_policy::AclPolicyOwner;
 use crate::core::data_plane::acl_service::AclService;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
 use crate::core::data_plane::protocol_filter_service::ProtocolFilterService;
+use crate::core::data_plane::rate_limit_owner::RateLimitOwnerHandle;
 use crate::core::data_plane::rate_limit_service::RateLimitService;
 use crate::core::response::engine::{SoarEngine, SoarEngineDeps};
 use crate::core::response::playbook_service::PlaybookService;
-use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
 use crate::core::response::scheduler::TtlScheduler;
 use crate::domain::common::config::AppConfig;
 use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime, IdentityRuntime, ResponseRuntime};
@@ -59,8 +59,11 @@ pub async fn build_response(
     let webhook_sender = Arc::new(ReqwestWebhookSender);
     let rate_limit_port: Arc<dyn RateLimitPort> = data_plane.ebpf_services.rate_limit.clone();
     let rate_limit_channel = foundation.app_config.load().soar.rate_limit_cmd_channel_capacity;
-    let (rate_limit_owner, rate_limit_owner_runner) =
-        RateLimitOwnerHandle::new(rate_limit_port.clone(), rate_limit_channel);
+    let (rate_limit_owner, rate_limit_owner_runner) = RateLimitOwnerHandle::new(
+        rate_limit_port.clone(),
+        foundation.database.clone() as Arc<dyn RateLimitWritePort>,
+        rate_limit_channel,
+    );
     let soar_engine = Arc::new(
         SoarEngine::new(SoarEngineDeps {
             db: foundation.database.clone() as Arc<dyn SoarControlRepo>,
@@ -68,7 +71,7 @@ pub async fn build_response(
             soar_blocks: soar_block_port.clone(),
             alert_notifier: alert_notifier.clone(),
             geoip: geoip.clone(),
-            rate_limit: Some(rate_limit_owner),
+            rate_limit: Some(rate_limit_owner.clone()),
             enforce_level_cache: identity.enforce_level_cache.clone(),
             secrets: Some(foundation.secret_store_port.clone()),
             email_sender_factory: email_sender_factory.clone(),
@@ -99,10 +102,7 @@ pub async fn build_response(
         http_filter,
         ssh_filter,
     ));
-    let rate_limit_service = Arc::new(RateLimitService::new(
-        foundation.database.clone() as Arc<dyn RateLimitWritePort>,
-        rate_limit_port,
-    ));
+    let rate_limit_service = Arc::new(RateLimitService::new(rate_limit_owner, rate_limit_port));
     let playbook_service = Arc::new(PlaybookService::new(
         foundation.database.clone() as Arc<dyn SoarControlRepo>,
         soar_engine.clone(),
@@ -130,7 +130,7 @@ pub async fn build_response(
 
     dns_filter_service.restore().await;
     acl_service.restore().await;
-    rate_limit_service.restore().await;
+    rate_limit_owner_runner.restore().await;
     protocol_filter_service.restore().await;
 
     Ok(ResponseRuntime {

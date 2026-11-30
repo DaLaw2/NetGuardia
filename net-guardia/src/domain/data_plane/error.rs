@@ -123,6 +123,14 @@ traceable! {
         InvalidRateLimitValue { field: String, value: u64 } => tracing::Level::WARN,
 
         #[no_source]
+        #[error("Rate-limit owner task is unavailable (channel closed)")]
+        RateLimitOwnerUnavailable => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("Rate-limit adjustment TTL {ttl_secs}s is too large to schedule safely")]
+        RateLimitTtlTooLarge { ttl_secs: u64 } => tracing::Level::WARN,
+
+        #[no_source]
         #[error("Invalid country code: {code}")]
         InvalidCountryCode { code: String } => tracing::Level::WARN,
 

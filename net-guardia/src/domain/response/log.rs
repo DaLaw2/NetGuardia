@@ -54,15 +54,6 @@ loggable! {
         #[error("Failed to release SOAR block for IP {ip}: {error}; retrying on next TTL sweep")]
         UnblockFailed { ip: String, error: String } => tracing::Level::WARN,
 
-        #[error("SOAR adjust_rate_limit: factor={factor}, ttl={ttl_secs}s, trigger=IP {ip} ({attack_type}). {details}")]
-        RateLimitAdjusted { factor: String, ttl_secs: u64, ip: String, attack_type: String, details: String } => tracing::Level::INFO,
-
-        #[error("SOAR rate limit adjustment expired — original rates restored")]
-        RateLimitRestored => tracing::Level::INFO,
-
-        #[error("SOAR rate limit restoration partially failed: {errors}")]
-        RateLimitRestoreFailed { errors: String } => tracing::Level::ERROR,
-
         #[error("[monitor] Action '{action_type}' skipped for IP {source_ip} — enforce mode is not active")]
         MonitorModeSkipped { action_type: String, source_ip: String } => tracing::Level::DEBUG,
 

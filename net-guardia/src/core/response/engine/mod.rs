@@ -3,8 +3,8 @@ use std::sync::atomic::AtomicU8;
 
 use arc_swap::ArcSwap;
 
+use crate::core::data_plane::rate_limit_owner::RateLimitOwnerHandle;
 use crate::core::response::matcher::PlaybookMatcher;
-use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
 use crate::domain::common::config::AppConfig;
 use crate::interface::data_plane::soar_block::SoarBlockPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
