@@ -10,7 +10,7 @@ pub struct ModelUploadConfig {
     pub max_onnx_bytes: usize,
     #[setting(key = "model_upload_max_manifest_bytes", default = "65536")]
     pub max_manifest_bytes: usize,
-    #[setting(key = "model_upload_max_scaler_bytes", default = "65536")]
+    #[setting(key = "model_upload_max_scaler_bytes", default = "16777216")]
     pub max_scaler_bytes: usize,
 }
 

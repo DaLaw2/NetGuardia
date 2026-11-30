@@ -148,9 +148,6 @@ impl UploadCaps {
 #[derive(Debug)]
 pub(crate) enum UploadError {
     MissingField(&'static str),
-    DuplicateField(&'static str),
-    FilenameConflict(String),
-    UnknownField(String),
     BundleTooLarge(usize),
     BundleNotZip,
     BundleEntryInvalid(String),
@@ -171,27 +168,6 @@ impl UploadError {
                 "transport",
                 format!("missing required multipart field: {name}"),
                 "Send the model bundle in the multipart field named 'bundle'.",
-            ),
-            Self::DuplicateField(name) => (
-                400,
-                "duplicate_field",
-                "transport",
-                format!("multipart field sent twice: {name}"),
-                "Send exactly one bundle field.",
-            ),
-            Self::FilenameConflict(name) => (
-                400,
-                "filename_conflict",
-                "bundle",
-                format!("multipart filename conflicts with another upload file: {name}"),
-                "Ensure every file in the bundle has a unique top-level basename.",
-            ),
-            Self::UnknownField(name) => (
-                400,
-                "unknown_field",
-                "transport",
-                format!("unexpected multipart field: {name}"),
-                "Only the bundle field is accepted.",
             ),
             Self::BundleTooLarge(max_bytes) => (
                 413,
@@ -295,40 +271,20 @@ pub(crate) async fn ingest_multipart(
         .await
         .map_err(|e| UploadError::StagingSetupFailure(e.to_string()))?;
 
-    let mut bundle_summary: Option<usize> = None;
-
+    let mut bundle_bytes = None;
     while let Some(mut field) = payload
         .try_next()
         .await
         .map_err(|e| UploadError::StreamFailure(e.to_string()))?
     {
-        let field_name = field
-            .content_disposition()
-            .and_then(|cd| cd.get_name())
-            .unwrap_or("")
-            .to_string();
-        match field_name.as_str() {
-            FIELD_BUNDLE => {
-                if bundle_summary.is_some() {
-                    return Err(UploadError::DuplicateField(FIELD_BUNDLE));
-                }
-                let _uploaded_name = field
-                    .content_disposition()
-                    .and_then(|cd| cd.get_filename())
-                    .map(sanitize_filename)
-                    .unwrap_or_else(|| BUNDLE_FILENAME.to_string());
-                let bundle_filename = BUNDLE_FILENAME.to_string();
-                let dest = staging_dir.join(&bundle_filename);
-                let written = stream_field_to_file(&mut field, &dest, caps.bundle).await?;
-                bundle_summary = Some(written);
-            }
-            other => {
-                return Err(UploadError::UnknownField(other.to_string()));
-            }
+        if field.content_disposition().and_then(|cd| cd.get_name()) == Some(FIELD_BUNDLE) {
+            let dest = staging_dir.join(BUNDLE_FILENAME);
+            bundle_bytes = Some(stream_field_to_file(&mut field, &dest, caps.bundle).await?);
+            break;
         }
     }
 
-    let bundle_bytes = bundle_summary.ok_or(UploadError::MissingField(FIELD_BUNDLE))?;
+    let bundle_bytes = bundle_bytes.ok_or(UploadError::MissingField(FIELD_BUNDLE))?;
     let bundle_path = staging_dir.join(BUNDLE_FILENAME);
     let extracted = extract_bundle_zip_blocking(bundle_path, staging_dir.to_path_buf(), caps).await?;
 
@@ -386,14 +342,6 @@ async fn extract_bundle_zip_blocking(
         .map_err(|e| UploadError::BundleExtractionFailed(format!("extract join failed: {e}")))?
 }
 
-fn reserve_upload_filename(used: &mut Vec<String>, filename: &str) -> Result<(), UploadError> {
-    if used.iter().any(|existing| existing == filename) {
-        return Err(UploadError::FilenameConflict(filename.to_string()));
-    }
-    used.push(filename.to_string());
-    Ok(())
-}
-
 #[derive(Debug)]
 struct BundleExtractionSummary {
     manifest_bytes: usize,
@@ -409,11 +357,9 @@ fn extract_bundle_zip(
     let file = stdfs::File::open(bundle_path).map_err(|e| UploadError::BundleExtractionFailed(e.to_string()))?;
     let mut archive = ZipArchive::new(file).map_err(|e| UploadError::BundleExtractionFailed(e.to_string()))?;
 
-    let mut seen_files: Vec<String> = Vec::with_capacity(archive.len());
     let mut manifest_bytes = None;
     let mut onnx_bytes = 0usize;
     let mut scaler_bytes = None;
-    let mut total_uncompressed = 0usize;
 
     for idx in 0..archive.len() {
         let entry = archive
@@ -426,17 +372,10 @@ fn extract_bundle_zip(
         let enclosed = entry
             .enclosed_name()
             .ok_or_else(|| UploadError::BundleEntryInvalid(entry_name.to_string()))?;
-        if enclosed.components().count() != 1 {
-            return Err(UploadError::BundleEntryInvalid(format!(
-                "nested archive paths are not allowed: {}",
-                enclosed.display()
-            )));
-        }
         let filename = enclosed
             .file_name()
             .and_then(|value| value.to_str())
             .ok_or_else(|| UploadError::BundleEntryInvalid(entry_name.to_string()))?;
-        reserve_upload_filename(&mut seen_files, filename)?;
 
         let dest = staging_dir.join(filename);
         let mut out = stdfs::File::create(&dest).map_err(|e| UploadError::BundleExtractionFailed(e.to_string()))?;
@@ -457,12 +396,6 @@ fn extract_bundle_zip(
                 _ if filename.ends_with(".json") => UploadError::ScalerTooLarge(caps.scaler),
                 _ => UploadError::BundleExtractionFailed(format!("entry '{filename}' exceeds extraction cap")),
             });
-        }
-        total_uncompressed = total_uncompressed.saturating_add(copied);
-        if total_uncompressed > caps.bundle {
-            return Err(UploadError::BundleExtractionFailed(
-                "bundle expands beyond configured upload limits".to_string(),
-            ));
         }
 
         match filename {
@@ -492,16 +425,6 @@ fn extract_bundle_zip(
         onnx_bytes,
         scaler_bytes,
     })
-}
-
-pub fn sanitize_filename(raw: impl AsRef<str>) -> String {
-    let raw = raw.as_ref();
-    let trimmed = raw.rsplit(['/', '\\']).next().unwrap_or("model.onnx");
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "model.onnx".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -638,40 +561,6 @@ mod tests {
     fn zip_sniff_accepts_local_file_header() {
         assert!(looks_like_zip(b"PK\x03\x04"));
         assert!(!looks_like_zip(b"name: not-a-zip"));
-    }
-
-    #[test]
-    fn sanitize_filename_strips_directory_components() {
-        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
-        assert_eq!(sanitize_filename("subdir/model.onnx"), "model.onnx");
-        assert_eq!(sanitize_filename("/abs/path/classifier.onnx"), "classifier.onnx");
-        assert_eq!(sanitize_filename(r"C:\fakepath\model.onnx"), "model.onnx");
-    }
-
-    #[test]
-    fn sanitize_filename_rejects_degenerate_values() {
-        assert_eq!(sanitize_filename(""), "model.onnx");
-        assert_eq!(sanitize_filename("."), "model.onnx");
-        assert_eq!(sanitize_filename(".."), "model.onnx");
-    }
-
-    #[test]
-    fn reserve_upload_filename_rejects_manifest_collision() {
-        let mut used = vec![MANIFEST_FILENAME.to_string()];
-
-        let err = reserve_upload_filename(&mut used, MANIFEST_FILENAME).expect_err("manifest filename is reserved");
-
-        assert!(matches!(err, UploadError::FilenameConflict(name) if name == MANIFEST_FILENAME));
-    }
-
-    #[test]
-    fn reserve_upload_filename_rejects_duplicate_artifact_filenames() {
-        let mut used = vec![MANIFEST_FILENAME.to_string()];
-
-        reserve_upload_filename(&mut used, "model.onnx").expect("first artifact name is unique");
-        let err = reserve_upload_filename(&mut used, "model.onnx").expect_err("artifact names must be unique");
-
-        assert!(matches!(err, UploadError::FilenameConflict(name) if name == "model.onnx"));
     }
 
     #[test]
