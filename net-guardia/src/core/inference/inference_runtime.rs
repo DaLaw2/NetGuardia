@@ -55,7 +55,6 @@ impl InferenceRuntime {
     ) -> Result<Self, Error> {
         let config = app_config.load();
         let batch_size = config.ml.inference.inference_batch_size;
-        let onnx_load_timeout = Duration::from_secs(config.ml.inference.onnx_load_timeout_secs);
         let model_runtime_loader: Arc<dyn ModelRuntimeLoader> = Arc::new(OnnxRuntimeLoader);
         let model_artifact_resolver: Arc<dyn ModelArtifactResolver> = Arc::new(FsModelArtifactResolver);
 
@@ -67,7 +66,6 @@ impl InferenceRuntime {
                     Some(&manifest_path),
                     &inference_config,
                     batch_size,
-                    onnx_load_timeout,
                     model_runtime_loader.as_ref(),
                     model_artifact_resolver.as_ref(),
                 ) {

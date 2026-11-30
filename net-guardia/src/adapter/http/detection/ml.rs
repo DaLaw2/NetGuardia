@@ -239,7 +239,6 @@ mod tests {
     use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
     use std::time::SystemTime;
 
     use actix_web::http::StatusCode;
@@ -462,7 +461,6 @@ mod tests {
             _model_name: &str,
             _features: usize,
             _batch_size: usize,
-            _timeout: Duration,
         ) -> Result<Arc<dyn ModelRuntime>, MLError> {
             Ok(Arc::new(FakeRuntime))
         }

@@ -24,8 +24,6 @@ pub struct InferenceConfig {
     pub traffic_logging_mode: bool,
     #[setting(section = "inference", key = "traffic_log_csv_path", default = "traffic_log.csv")]
     pub traffic_log_csv_path: String,
-    #[setting(section = "ml", key = "ml_onnx_load_timeout_secs", default = "5")]
-    pub onnx_load_timeout_secs: u64,
     #[setting(section = "ml", key = "ml_model_watcher_debounce_secs", default = "5")]
     pub model_watcher_debounce_secs: u64,
 }
@@ -44,7 +42,6 @@ impl InferenceConfig {
         require_config_field(
             self.confirmation_window_fraction > 0,
             "ml.inference.confirmation_window_fraction",
-        )?;
-        require_config_field(self.onnx_load_timeout_secs > 0, "ml.inference.onnx_load_timeout_secs")
+        )
     }
 }

@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::Duration;
 
 use crate::core::inference::model_adapter::{MLModelAdapter, PipelineStageAdapter};
 use crate::domain::detection::error::MLError;
@@ -13,7 +12,6 @@ pub fn build_adapter(
     manifest_path: Option<&Path>,
     inference_config: &MLInferenceConfig,
     batch_size: usize,
-    onnx_load_timeout: Duration,
     runtime_loader: &dyn ModelRuntimeLoader,
     artifact_resolver: &dyn ModelArtifactResolver,
 ) -> Result<MLModelAdapter, MLError> {
@@ -22,7 +20,7 @@ pub fn build_adapter(
     for stage in ordered {
         let path = artifact_resolver.resolve_model_path(manifest_path, &stage.model_file);
         let n_features = stage.inputs.len();
-        let runtime = runtime_loader.load(&path, &stage.model_file, n_features, batch_size, onnx_load_timeout)?;
+        let runtime = runtime_loader.load(&path, &stage.model_file, n_features, batch_size)?;
         stages.push(PipelineStageAdapter {
             id: stage.id.clone(),
             kind: stage.kind.clone(),
@@ -85,7 +83,6 @@ mod tests {
             _model_name: &str,
             _features: usize,
             _batch_size: usize,
-            _timeout: Duration,
         ) -> Result<Arc<dyn ModelRuntime>, MLError> {
             Ok(Arc::new(FakeRuntime))
         }
@@ -237,7 +234,6 @@ mod tests {
             Some(Path::new("models/manifest.yaml")),
             &config,
             8,
-            Duration::from_secs(5),
             &FakeLoader,
             &FakeResolver,
         )

@@ -2,7 +2,6 @@ use std::fs as stdfs;
 use std::io::ErrorKind;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use actix_multipart::Multipart;
 use actix_web::{HttpResponse, Responder, Scope, web};
@@ -61,7 +60,6 @@ async fn upload(
     let config = app_config.load();
     let caps = UploadCaps::from_config(&config);
     let batch_size = config.ml.inference.inference_batch_size;
-    let onnx_load_timeout = Duration::from_secs(config.ml.inference.onnx_load_timeout_secs);
     drop(config);
     let summary = match ingest_multipart(payload, &staging_dir, caps).await {
         Ok(s) => s,
@@ -78,7 +76,6 @@ async fn upload(
         validation_gate: promotion_deps.validation_gate.as_ref(),
         actor_username: &claims.username,
         batch_size,
-        onnx_load_timeout,
         model_runtime_loader: promotion_deps.model_runtime_loader.as_ref(),
         model_artifact_resolver: promotion_deps.model_artifact_resolver.as_ref(),
         model_config_loader: promotion_deps.model_config_loader.as_ref(),

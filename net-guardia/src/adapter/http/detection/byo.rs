@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::Duration;
 
 use actix_multipart::Multipart;
 use actix_web::{HttpResponse, Scope, web};
@@ -109,7 +108,6 @@ async fn validate_bundle(
     let config = app_config.load();
     let caps = UploadCaps::from_config(&config);
     let batch_size = config.ml.inference.inference_batch_size;
-    let onnx_load_timeout = Duration::from_secs(config.ml.inference.onnx_load_timeout_secs);
     drop(config);
 
     let summary = match ingest_multipart(payload, &staging_dir, caps).await {
@@ -123,7 +121,6 @@ async fn validate_bundle(
     let outcome = validate_staged_model(&StagedModelValidation {
         staging_dir: &staging_dir,
         batch_size,
-        onnx_load_timeout,
         validation_gate: Some(promotion_deps.validation_gate.as_ref()),
         model_runtime_loader: promotion_deps.model_runtime_loader.as_ref(),
         model_artifact_resolver: promotion_deps.model_artifact_resolver.as_ref(),

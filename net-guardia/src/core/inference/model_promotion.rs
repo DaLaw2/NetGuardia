@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use macros::{log, traceable};
 use uuid::Uuid;
@@ -62,7 +61,6 @@ pub struct StagedModelPromotion<'a> {
     pub validation_gate: &'a PromoteGate,
     pub actor_username: &'a str,
     pub batch_size: usize,
-    pub onnx_load_timeout: Duration,
     pub model_runtime_loader: &'a dyn ModelRuntimeLoader,
     pub model_artifact_resolver: &'a dyn ModelArtifactResolver,
     pub model_config_loader: &'a dyn ModelConfigLoader,
@@ -72,7 +70,6 @@ pub struct StagedModelPromotion<'a> {
 pub struct StagedModelValidation<'a> {
     pub staging_dir: &'a Path,
     pub batch_size: usize,
-    pub onnx_load_timeout: Duration,
     pub validation_gate: Option<&'a PromoteGate>,
     pub model_runtime_loader: &'a dyn ModelRuntimeLoader,
     pub model_artifact_resolver: &'a dyn ModelArtifactResolver,
@@ -108,7 +105,6 @@ pub async fn validate_staged_model(ctx: &StagedModelValidation<'_>) -> Result<Mo
         Some(&staging_manifest),
         &config,
         ctx.batch_size,
-        ctx.onnx_load_timeout,
         ctx.model_runtime_loader,
         ctx.model_artifact_resolver,
     )
@@ -147,7 +143,6 @@ pub async fn validate_and_promote(ctx: &StagedModelPromotion<'_>) -> Result<Mode
     let validation = validate_staged_model(&StagedModelValidation {
         staging_dir: ctx.staging_dir,
         batch_size: ctx.batch_size,
-        onnx_load_timeout: ctx.onnx_load_timeout,
         validation_gate: Some(ctx.validation_gate),
         model_runtime_loader: ctx.model_runtime_loader,
         model_artifact_resolver: ctx.model_artifact_resolver,
