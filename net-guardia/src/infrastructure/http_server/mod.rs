@@ -24,6 +24,7 @@ use crate::core::identity::session_service::SessionService;
 use crate::domain::common::config::constants::HTTP_FALLBACK_PORT;
 use crate::infrastructure::log_buffer::LogBuffer;
 use crate::infrastructure::logger::Logger;
+use crate::infrastructure::readiness::ReadinessProbe;
 use crate::infrastructure::startup::SystemRuntime;
 use crate::infrastructure::system::ShutdownHandle;
 use crate::interface::data_plane::drop_stats::DropStatsPort;
@@ -39,6 +40,10 @@ use crate::interface::system::live_logs::LiveLogQuery;
 use crate::interface::system::system_control::{LogLevelControl, SystemCommandPort, XdpModeQuery};
 
 mod api_routes;
+
+/// Bounded below the lifecycle's per-worker stop deadline so a lingering WebSocket cannot stall
+/// shutdown past it.
+const FULL_SERVER_SHUTDOWN_TIMEOUT_SECS: u64 = 3;
 
 pub struct HttpServerParams<'a> {
     pub runtime: &'a SystemRuntime,
@@ -176,7 +181,7 @@ pub fn start_setup_server(params: SetupServerParams) -> Result<ServerHandle, Err
     Ok(handle)
 }
 
-pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
+pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
     let runtime = params.runtime;
     let app_config = runtime.foundation.app_config.clone();
     let runtime_state = runtime.foundation.runtime_state.clone();
@@ -223,7 +228,10 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
 
     let setup_complete = params.setup_complete;
     let ready = params.ready;
-    let readiness_state = runtime.foundation.readiness.clone();
+    let readiness: Arc<dyn ReadinessQuery> = Arc::new(ReadinessProbe::new(
+        runtime.foundation.readiness.clone(),
+        runtime.detection.inference_runtime.ml_inference.clone(),
+    ));
     let force_https = params.force_https;
     let shutdown_handle = params.shutdown_handle;
 
@@ -281,7 +289,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .app_data(web::Data::from(boot_time_query.clone()))
             .app_data(web::Data::new(setup_complete.clone()))
             .app_data(web::Data::new(ready.clone()))
-            .app_data(web::Data::from(readiness_state.clone() as Arc<dyn ReadinessQuery>))
+            .app_data(web::Data::from(readiness.clone()))
             .app_data(web::Data::new(force_https.clone()))
             .app_data(web::Data::from(shutdown_handle.clone() as Arc<dyn SystemCommandPort>))
             .app_data(web::Data::new(threat_tx.clone()))
@@ -293,6 +301,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .default_service(route().to(default::default_route))
     })
     .disable_signals()
+    .shutdown_timeout(FULL_SERVER_SHUTDOWN_TIMEOUT_SECS)
     .bind(format!("0.0.0.0:{}", port))
     .map_err(HttpError::BindPortError)?
     .run();

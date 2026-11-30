@@ -11,6 +11,7 @@ use crossbeam::channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bound
 use macros::log;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
+use crate::common::worker::Worker;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
@@ -34,7 +35,7 @@ pub struct FrameMirror {
 }
 
 impl FrameMirror {
-    pub fn start(app_config: Arc<ArcSwap<AppConfig>>) -> Result<(Arc<Self>, oneshot::Sender<()>), EbpfError> {
+    pub fn start(app_config: Arc<ArcSwap<AppConfig>>) -> Result<(Arc<Self>, Worker), EbpfError> {
         let (tx, rx) = bounded(MIRROR_QUEUE_CAPACITY);
         let mirror = Arc::new(Self {
             tx,
@@ -43,11 +44,11 @@ impl FrameMirror {
         });
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let writer = mirror.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("frame-mirror".to_string())
             .spawn(move || writer.write_loop(&app_config, &rx, shutdown_rx))
             .map_err(EbpfError::MirrorStartFailed)?;
-        Ok((mirror, shutdown_tx))
+        Ok((mirror, Worker::thread("frame-mirror", shutdown_tx, handle)))
     }
 
     pub fn mirror(&self, frame: &[u8]) {

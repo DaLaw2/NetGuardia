@@ -12,6 +12,7 @@ use net_guardia_abi::model::drop_event::DropEvent as RawDropEvent;
 use tokio::sync::{broadcast, oneshot};
 use tokio::time::interval;
 
+use crate::common::worker::Worker;
 use crate::domain::data_plane::drop_event::{DropCounters, DropEventMessage};
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::log::EbpfLog;
@@ -174,10 +175,10 @@ fn reason_to_str(reason: u8) -> &'static str {
     }
 }
 
-pub async fn start_consumer(ring_buf: RingBuf<MapData>, monitor: Arc<DropMonitor>) -> oneshot::Sender<()> {
+pub fn start_consumer(ring_buf: RingBuf<MapData>, monitor: Arc<DropMonitor>) -> Worker {
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
 
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut ring_buf = ring_buf;
         let mut interval = interval(Duration::from_millis(100));
 
@@ -195,7 +196,7 @@ pub async fn start_consumer(ring_buf: RingBuf<MapData>, monitor: Arc<DropMonitor
         }
     });
 
-    shutdown_tx
+    Worker::task("drop_event_consumer", shutdown_tx, handle)
 }
 
 fn raw_drop_event_from_bytes(bytes: &[u8]) -> Option<RawDropEvent> {

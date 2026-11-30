@@ -46,5 +46,9 @@ traceable! {
 
         #[error("Failed to mark setup as complete: {err}")]
         SetupCompleteFlagFailed => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("Critical subsystem '{name}' stopped unexpectedly")]
+        SubsystemFailed { name: String } => tracing::Level::ERROR,
     }
 }

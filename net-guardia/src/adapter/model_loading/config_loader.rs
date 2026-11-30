@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::adapter::model_loading::manifest::load_model_manifest;
 use crate::domain::detection::error::MLError;
@@ -12,11 +12,6 @@ use crate::interface::detection::model_config_loader::ModelConfigLoader;
 pub struct FsModelConfigLoader;
 
 impl FsModelConfigLoader {
-    pub fn load_file(&self, file: &str) -> Result<MLInferenceConfig, MLError> {
-        let path = PathBuf::from("models").join(file);
-        Self::load_file_at(&path)
-    }
-
     fn load_file_at(path: &Path) -> Result<MLInferenceConfig, MLError> {
         let content = fs::read_to_string(path).map_err(|e| MLError::ConfigLoadFailed(path.to_path_buf(), e))?;
         let config: MLInferenceConfig = serde_json::from_str(&content).map_err(MLError::ConfigParseFailed)?;

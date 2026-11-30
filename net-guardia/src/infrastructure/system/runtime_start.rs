@@ -1,14 +1,17 @@
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use actix_web::dev::Server;
 use macros::log;
 use sd_notify::NotifyState;
 use tokio::sync::Semaphore;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::oneshot;
 use tokio::time::interval;
 
 use crate::adapter::model_change_source::NotifyModelChangeSource;
@@ -17,6 +20,7 @@ use crate::adapter::suricata_monitor::SuricataMonitor;
 use crate::common::error::system::SystemError;
 use crate::common::log::reporting::ReportingLog;
 use crate::common::log::system::SystemLog;
+use crate::common::worker::Worker;
 use crate::core::correlation::engine::CorrelationEngine;
 use crate::core::detection::beaconing::BeaconingDetector;
 use crate::core::detection::orchestrator::DetectionOrchestrator;
@@ -34,6 +38,7 @@ use crate::infrastructure::audit_logger::AuditLogger;
 use crate::infrastructure::http_server::{self, HttpServerParams};
 use crate::infrastructure::staging_cleanup;
 use crate::infrastructure::startup::{self, SystemRuntime};
+use crate::infrastructure::system::lifecycle::FailureReporter;
 use crate::infrastructure::system::{ShutdownHandle, ShutdownMode, System};
 use crate::interface::error::Error;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
@@ -42,43 +47,47 @@ use crate::interface::system::audit::AuditRepo;
 use crate::interface::system::health_query::HealthQuery;
 use crate::interface::system::http_runtime::{ForceHttpsFlag, ReadyFlag, SetupCompleteFlag};
 
-pub async fn start_data_plane(system: &mut System) -> Result<(), Error> {
-    let runtime = system.runtime_mut()?;
-    if let (Some(ingress), Some(egress)) = (
-        runtime.data_plane.ingress_ebpf.as_mut(),
-        runtime.data_plane.egress_ebpf.as_mut(),
-    ) {
-        if startup::data_plane::aya_log_init(ingress, egress).is_err() {
-            log!(SystemLog::EbpfBringupFailed);
+pub async fn start_data_plane(system: &mut System) -> Result<(), SystemError> {
+    let (ebpf_services, packet_sink, ebpf_health, readiness, attached) = {
+        let runtime = system.runtime_mut()?;
+        let mut attached = false;
+        if let (Some(ingress), Some(egress)) = (
+            runtime.data_plane.ingress_ebpf.as_mut(),
+            runtime.data_plane.egress_ebpf.as_mut(),
+        ) {
+            if startup::data_plane::aya_log_init(ingress, egress).is_err() {
+                log!(SystemLog::EbpfBringupFailed);
+            }
+            attached = attach_ebpf(runtime);
         }
-        attach_ebpf(runtime)?;
+        (
+            runtime.data_plane.ebpf_services.clone(),
+            runtime.detection.inference_runtime.ml_engine.packet_sink(),
+            runtime.foundation.ebpf_health.clone(),
+            runtime.foundation.readiness.clone(),
+            attached,
+        )
+    };
+
+    match ebpf_services.run(packet_sink).await {
+        Ok(workers) => system.lifecycle.register_all(workers),
+        Err(err) => {
+            log!(SystemLog::XskBringupFailed(err.to_string()));
+            ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
+        }
     }
 
-    let packet_sink = runtime.detection.inference_runtime.ml_engine.packet_sink();
-    if runtime.data_plane.ebpf_services.clone().run(packet_sink).await.is_err() {
-        log!(SystemLog::EbpfBringupFailed);
-        runtime.foundation.ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
-    }
-
-    runtime
-        .foundation
-        .readiness
-        .ebpf_attached
-        .store(runtime.data_plane.ingress_ebpf.is_some(), Ordering::SeqCst);
+    readiness.ebpf_attached.store(attached, Ordering::SeqCst);
     Ok(())
 }
 
-pub async fn start_inference(system: &System) -> Result<(), Error> {
-    let runtime = system.runtime()?;
-    runtime.detection.inference_runtime.run().await?;
-    runtime.foundation.readiness.ml_model_loaded.store(
-        runtime.detection.inference_runtime.ml_inference.is_active(),
-        Ordering::SeqCst,
-    );
+pub fn start_inference(system: &mut System) -> Result<(), SystemError> {
+    let engine = system.runtime()?.detection.inference_runtime.run();
+    system.lifecycle.register(engine);
     Ok(())
 }
 
-pub async fn start_response(system: &mut System) -> Result<(), Error> {
+pub async fn start_response(system: &mut System) -> Result<(), SystemError> {
     let rate_limit_owner_runner;
     let soar_engine;
     let mut threat_rx;
@@ -86,7 +95,6 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
     let ttl_scheduler;
     {
         let runtime = system.runtime_mut()?;
-        runtime.response.soar_engine.recover_active_blocks().await?;
         rate_limit_owner_runner = runtime.response.rate_limit_owner_runner.take();
         soar_engine = runtime.response.soar_engine.clone();
         threat_rx = runtime.foundation.channels.threat_tx.subscribe();
@@ -94,12 +102,19 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
         ttl_scheduler = runtime.response.ttl_scheduler.take();
     }
 
+    match soar_engine.recover_active_blocks().await {
+        Ok(()) => readiness.soar_blocks_recovered.store(true, Ordering::SeqCst),
+        Err(err) => log!(SystemLog::SoarBlockRecoveryFailed(err.to_string())),
+    }
+
     if let Some(runner) = rate_limit_owner_runner {
         system.lifecycle.spawn("rate_limit_owner_runner", async move {
             runner.run().await;
         });
     }
+    let running = readiness.mark_running(|state| &state.soar_engine_running);
     system.lifecycle.spawn("soar_threat_consumer", async move {
+        let _running = running;
         log!(SoarLog::EngineStarted);
         let semaphore = Arc::new(Semaphore::new(soar_engine.handle_concurrency()));
         loop {
@@ -127,7 +142,6 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
             }
         }
     });
-    readiness.soar_engine_running.store(true, Ordering::SeqCst);
 
     if let Some(ttl) = ttl_scheduler {
         system.lifecycle.spawn("ttl_scheduler", async move {
@@ -146,7 +160,7 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEvent>, Error> {
+pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEvent>, SystemError> {
     let (
         app_config,
         threat_tx,
@@ -249,7 +263,7 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
     Ok(suricata_detection_tx)
 }
 
-pub async fn start_observability(system: &mut System) -> Result<(), Error> {
+pub async fn start_observability(system: &mut System) -> Result<(), SystemError> {
     let health;
     let database;
     let audit_rx;
@@ -276,9 +290,7 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
         .graceful("system_health", health_shutdown, health_handle);
 
     let audit_logger = Arc::new(AuditLogger::new(database.clone() as Arc<dyn AuditRepo>));
-    for (name, handle) in audit_logger.start(audit_rx, drift_rx) {
-        system.lifecycle.track(name, handle);
-    }
+    system.lifecycle.register_all(audit_logger.start(audit_rx, drift_rx));
 
     let health_query: Arc<dyn HealthQuery> = health;
     let stats_aggregator = StatsAggregator::new(
@@ -348,16 +360,16 @@ pub async fn start_http(system: &mut System) -> Result<mpsc::Receiver<ShutdownMo
     };
 
     let server = http_server::bind(params)?;
-    let ready_for_http = ready_flag_for_set.clone();
-    system.lifecycle.track(
-        "http_server",
-        actix::spawn(async move {
-            if let Err(e) = server.await {
-                ready_for_http.store(false, Ordering::SeqCst);
-                log!(SystemError::HttpServerError(e));
-            }
-        }),
-    );
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let supervisor = actix::spawn(supervise_http(
+        server,
+        stop_rx,
+        ready_flag_for_set.clone(),
+        system.lifecycle.failure_reporter(),
+    ));
+    system
+        .lifecycle
+        .register(Worker::task("http_server", stop_tx, supervisor));
 
     ready_flag_for_set.store(true, Ordering::SeqCst);
     if let Err(err) = sd_notify::notify(&[NotifyState::Ready]) {
@@ -403,8 +415,41 @@ pub fn start_external(system: &mut System, suricata_detection_tx: Sender<Detecti
     }
 }
 
-fn attach_ebpf(runtime: &mut SystemRuntime) -> Result<(), Error> {
-    startup::data_plane::set_memory_limit()?;
+/// Runs the HTTP server until the lifecycle stops it. If the server exits on its own the process
+/// has lost its management plane, so readiness drops and the failure is escalated to the run loop.
+async fn supervise_http(
+    server: Server,
+    stop_rx: oneshot::Receiver<()>,
+    ready: Arc<AtomicBool>,
+    failures: FailureReporter,
+) {
+    let handle = server.handle();
+    let mut server = pin!(server);
+    tokio::select! {
+        result = &mut server => {
+            ready.store(false, Ordering::SeqCst);
+            if let Err(err) = result {
+                log!(SystemError::HttpServerError(err));
+            }
+            failures.report("http_server");
+        }
+        _ = stop_rx => {
+            ready.store(false, Ordering::SeqCst);
+            // The server future processes the stop command, so it must be polled alongside it.
+            let ((), result) = tokio::join!(handle.stop(true), server);
+            if let Err(err) = result {
+                log!(SystemError::HttpServerError(err));
+            }
+        }
+    }
+}
+
+/// Attaches both XDP programs; returns whether both are attached. Failure degrades the data
+/// plane (health `Unavailable`) instead of aborting startup, so the management plane still runs.
+fn attach_ebpf(runtime: &mut SystemRuntime) -> bool {
+    if let Err(err) = startup::data_plane::set_memory_limit() {
+        log!(SystemLog::XdpAttachFailed(err.to_string()));
+    }
     let cfg = runtime.foundation.app_config.load();
     let ingress_ifname = cfg.ebpf.ingress_ifname.clone();
     let egress_ifname = cfg.ebpf.egress_ifname.clone();
@@ -415,7 +460,7 @@ fn attach_ebpf(runtime: &mut SystemRuntime) -> Result<(), Error> {
         runtime.data_plane.egress_ebpf.as_mut(),
     ) {
         (Some(i), Some(e)) => (i, e),
-        _ => return Ok(()),
+        _ => return false,
     };
 
     let ingress_result = startup::data_plane::attach_xdp(ingress, &ingress_ifname, true);
@@ -427,12 +472,81 @@ fn attach_ebpf(runtime: &mut SystemRuntime) -> Result<(), Error> {
             next_state.xdp.ingress_mode = ingress_mode;
             next_state.xdp.egress_mode = egress_mode;
             runtime.foundation.runtime_state.store(Arc::new(next_state));
+            true
         }
-        _ => {
+        (ingress_result, egress_result) => {
+            for err in [ingress_result.err(), egress_result.err()].into_iter().flatten() {
+                log!(SystemLog::XdpAttachFailed(err.to_string()));
+            }
             log!(SystemLog::EbpfBringupFailed);
             runtime.foundation.ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
+            false
         }
     }
+}
 
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use actix_web::{App, HttpServer};
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::common::worker::WorkerExit;
+    use crate::infrastructure::system::lifecycle::Lifecycle;
+
+    fn test_server() -> Server {
+        HttpServer::new(App::new)
+            .workers(1)
+            .disable_signals()
+            .bind("127.0.0.1:0")
+            .expect("bind ephemeral port")
+            .run()
+    }
+
+    #[actix_web::test]
+    async fn stopping_http_worker_joins_server_without_reporting_failure() {
+        let mut lifecycle = Lifecycle::default();
+        let ready = Arc::new(AtomicBool::new(true));
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let supervisor = actix::spawn(supervise_http(
+            test_server(),
+            stop_rx,
+            ready.clone(),
+            lifecycle.failure_reporter(),
+        ));
+
+        let exit = Worker::task("http_server", stop_tx, supervisor)
+            .stop(Duration::from_secs(5))
+            .await;
+
+        assert_eq!(exit, WorkerExit::Finished);
+        assert!(!ready.load(Ordering::SeqCst));
+        assert!(
+            timeout(Duration::from_millis(50), lifecycle.next_failure())
+                .await
+                .is_err()
+        );
+    }
+
+    #[actix_web::test]
+    async fn http_server_exiting_on_its_own_is_reported_as_failure() {
+        let mut lifecycle = Lifecycle::default();
+        let ready = Arc::new(AtomicBool::new(true));
+        let server = test_server();
+        let handle = server.handle();
+        let (_stop_tx, stop_rx) = oneshot::channel();
+        let _supervisor = actix::spawn(supervise_http(
+            server,
+            stop_rx,
+            ready.clone(),
+            lifecycle.failure_reporter(),
+        ));
+
+        handle.stop(false).await;
+
+        assert_eq!(lifecycle.next_failure().await, "http_server");
+        assert!(!ready.load(Ordering::SeqCst));
+    }
 }
