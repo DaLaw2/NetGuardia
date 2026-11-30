@@ -4,6 +4,7 @@ use lettre::{Message, SmtpTransport, Transport};
 
 use crate::common::error::notification::NotificationError;
 use crate::domain::common::config::notification::SmtpConfig;
+use crate::domain::notification::credentials::SMTP_PASSWORD_SECRET;
 use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::{EmailSender, EmailSenderFactory};
 use crate::interface::system::secret_store::SecretStorePort;
@@ -35,7 +36,7 @@ impl SmtpClient {
         }
 
         let secret = match secrets {
-            Some(ss) => ss.get_secret("smtp_password").await?,
+            Some(ss) => ss.get_secret(SMTP_PASSWORD_SECRET).await?,
             None => None,
         };
         let password = match secret {
@@ -127,14 +128,6 @@ mod tests {
     impl SecretStorePort for FakeSecrets {
         async fn get_secret(&self, key: &str) -> Result<Option<String>, Error> {
             Ok((key == "smtp_password").then(|| " secret with spaces ".to_string()))
-        }
-
-        async fn set_secret(&self, _key: &str, _plaintext: &str) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn encrypt_envelope(&self, plaintext: &str) -> Result<String, Error> {
-            Ok(plaintext.to_string())
         }
     }
 

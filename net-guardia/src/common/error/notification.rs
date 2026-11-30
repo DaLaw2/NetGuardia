@@ -20,6 +20,9 @@ traceable! {
         #[error("Telegram notification error: {err}")]
         TelegramRequestFailed => tracing::Level::ERROR,
 
+        #[error("Stored notification channel configuration is unreadable: {err}")]
+        InvalidChannelConfig => tracing::Level::ERROR,
+
         #[no_source]
         #[error("Telegram HTTP {status}: {body}")]
         TelegramHttpError { status: u16, body: String } => tracing::Level::ERROR,

@@ -149,7 +149,7 @@ fn build_flow_trace_sink(foundation: &FoundationRuntime) -> Result<Option<Arc<dy
             header,
             policy,
             config.ml.flow_trace.traffic_logger_channel_capacity,
-            Some(foundation.channels.audit_tx.clone()),
+            Some(foundation.channels.control_audit_tx.clone()),
             Arc::new(FsFlowTraceStore),
         )
         .map_err(|e| IOError::CreateFileFailed(csv_path.clone(), e))?;

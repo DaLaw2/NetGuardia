@@ -2,6 +2,7 @@ use macros::config_settings;
 
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
+use crate::domain::notification::credentials::SMTP_PASSWORD_SECRET;
 
 #[config_settings(section = "telegram")]
 #[derive(Debug, Clone)]
@@ -75,6 +76,10 @@ impl TelegramConfig {
 }
 
 impl SmtpConfig {
+    /// Write-only SMTP settings: accepted by the config API, kept sealed outside `settings` and
+    /// never echoed back.
+    pub const SECRET_KEYS: &[&str] = &[SMTP_PASSWORD_SECRET];
+
     fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.port > 0, "notification.smtp.port")
     }

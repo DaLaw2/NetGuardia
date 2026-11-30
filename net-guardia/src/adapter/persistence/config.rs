@@ -1,13 +1,21 @@
 use async_trait::async_trait;
-use rusqlite::{Error as RusqliteError, params};
+use rusqlite::{Connection, Error as RusqliteError, params};
 
 use super::Database;
+use super::audit::append_audit_row;
 use crate::common::error::system::SystemError;
+use crate::domain::common::event::AuditEvent;
 use crate::domain::identity::auth::{GROUP_ADMIN, ROLE_ADMIN};
 use crate::interface::error::Error;
 use crate::interface::system::config_repo::ConfigRepo;
-use crate::interface::system::setup::SetupRepo;
 
+const UPSERT_SETTING: &str = "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)";
+const UPSERT_APP_SECRET: &str = "INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?1, ?2)";
+const UPSERT_NOTIFICATION_CONFIG: &str = "INSERT INTO notification_config (channel, config_json) VALUES (?1, ?2) \
+     ON CONFLICT(channel) DO UPDATE SET config_json = ?2, enabled = 1, updated_at = datetime('now')";
+
+/// Settings, sealed secrets and notification channel rows are written only through the
+/// transactional methods below; secrets arrive already sealed by the caller.
 impl Database {
     pub async fn get_config_value(&self, key: &str) -> Result<Option<String>, Error> {
         let key = key.to_string();
@@ -30,16 +38,13 @@ impl Database {
         let value = value.to_string();
         self.pool
             .conn_and_then(move |conn| {
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                    params![key, value],
-                )?;
+                conn.execute(UPSERT_SETTING, params![key, value])?;
                 Ok(())
             })
             .await
     }
 
-    async fn get_app_secret(&self, key: &str) -> Result<Option<String>, Error> {
+    pub async fn get_app_secret(&self, key: &str) -> Result<Option<String>, Error> {
         let key = key.to_string();
         self.pool
             .conn_and_then(move |conn| {
@@ -51,20 +56,6 @@ impl Database {
                     Err(RusqliteError::QueryReturnedNoRows) => Ok(None),
                     Err(e) => Err(e.into()),
                 }
-            })
-            .await
-    }
-
-    async fn set_app_secret(&self, key: &str, value: &str) -> Result<(), Error> {
-        let key = key.to_string();
-        let value = value.to_string();
-        self.pool
-            .conn_and_then(move |conn| {
-                conn.execute(
-                    "INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?1, ?2)",
-                    params![key, value],
-                )?;
-                Ok(())
             })
             .await
     }
@@ -86,16 +77,39 @@ impl Database {
             .await
     }
 
-    pub async fn set_notification_config(&self, channel: &str, config_json: &str) -> Result<(), Error> {
+    pub async fn update_settings_atomically(
+        &self,
+        config_values: Vec<(String, String)>,
+        sealed_secrets: Vec<(String, String)>,
+        audit: AuditEvent,
+    ) -> Result<(), Error> {
+        self.pool
+            .conn_mut_and_then(move |conn| {
+                let tx = conn.transaction()?;
+                write_settings_and_secrets(&tx, config_values, sealed_secrets)?;
+                append_audit_row(&tx, &audit)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn save_notification_channel_atomically(
+        &self,
+        channel: &str,
+        config_json: &str,
+        sealed_secrets: Vec<(String, String)>,
+        audit: AuditEvent,
+    ) -> Result<(), Error> {
         let channel = channel.to_string();
         let config_json = config_json.to_string();
         self.pool
-            .conn_and_then(move |conn| {
-                conn.execute(
-                    "INSERT INTO notification_config (channel, config_json) VALUES (?1, ?2) \
-                     ON CONFLICT(channel) DO UPDATE SET config_json = ?2, enabled = 1, updated_at = datetime('now')",
-                    params![channel, config_json],
-                )?;
+            .conn_mut_and_then(move |conn| {
+                let tx = conn.transaction()?;
+                write_settings_and_secrets(&tx, Vec::new(), sealed_secrets)?;
+                tx.execute(UPSERT_NOTIFICATION_CONFIG, params![channel, config_json])?;
+                append_audit_row(&tx, &audit)?;
+                tx.commit()?;
                 Ok(())
             })
             .await
@@ -104,7 +118,7 @@ impl Database {
     pub async fn complete_setup_atomically(
         &self,
         config_values: Vec<(String, String)>,
-        secrets: Vec<(String, String)>,
+        sealed_secrets: Vec<(String, String)>,
         notification_configs: Vec<(String, String)>,
         admin_username: &str,
         password_hash: &str,
@@ -124,24 +138,9 @@ impl Database {
                     Ok(_) | Err(RusqliteError::QueryReturnedNoRows) => {}
                     Err(e) => Err(e)?,
                 }
-                for (key, value) in config_values {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                        params![key, value],
-                    )?;
-                }
-                for (key, value) in secrets {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?1, ?2)",
-                        params![key, value],
-                    )?;
-                }
+                write_settings_and_secrets(&tx, config_values, sealed_secrets)?;
                 for (channel, config_json) in notification_configs {
-                    tx.execute(
-                        "INSERT INTO notification_config (channel, config_json) VALUES (?1, ?2) \
-                         ON CONFLICT(channel) DO UPDATE SET config_json = ?2, enabled = 1, updated_at = datetime('now')",
-                        params![channel, config_json],
-                    )?;
+                    tx.execute(UPSERT_NOTIFICATION_CONFIG, params![channel, config_json])?;
                 }
                 tx.execute(
                     "INSERT INTO users (username, password_hash, role, force_password_change) \
@@ -174,6 +173,20 @@ impl Database {
     }
 }
 
+fn write_settings_and_secrets(
+    conn: &Connection,
+    config_values: Vec<(String, String)>,
+    sealed_secrets: Vec<(String, String)>,
+) -> Result<(), Error> {
+    for (key, value) in config_values {
+        conn.execute(UPSERT_SETTING, params![key, value])?;
+    }
+    for (key, value) in sealed_secrets {
+        conn.execute(UPSERT_APP_SECRET, params![key, value])?;
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl ConfigRepo for Database {
     async fn get_config_value(&self, key: &str) -> Result<Option<String>, Error> {
@@ -183,74 +196,12 @@ impl ConfigRepo for Database {
     async fn set_config_value(&self, key: &str, value: &str) -> Result<(), Error> {
         self.set_config_value(key, value).await
     }
-
-    async fn get_app_secret(&self, key: &str) -> Result<Option<String>, Error> {
-        self.get_app_secret(key).await
-    }
-
-    async fn set_app_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
-        self.set_app_secret(key, plaintext).await
-    }
-
-    async fn get_notification_config(&self, channel: &str) -> Result<Option<String>, Error> {
-        self.get_notification_config(channel).await
-    }
-
-    async fn set_notification_config(&self, channel: &str, config_json: &str) -> Result<(), Error> {
-        self.set_notification_config(channel, config_json).await
-    }
-
-    async fn update_config_values_atomically(
-        &self,
-        config_values: Vec<(String, String)>,
-        secrets: Vec<(String, String)>,
-    ) -> Result<(), Error> {
-        self.pool
-            .conn_mut_and_then(move |conn| {
-                let tx = conn.transaction()?;
-                for (key, value) in config_values {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                        params![key, value],
-                    )?;
-                }
-                for (key, value) in secrets {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?1, ?2)",
-                        params![key, value],
-                    )?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await
-    }
-}
-
-#[async_trait]
-impl SetupRepo for Database {
-    async fn complete_setup_atomically(
-        &self,
-        config_values: Vec<(String, String)>,
-        secrets: Vec<(String, String)>,
-        notification_configs: Vec<(String, String)>,
-        admin_username: &str,
-        password_hash: &str,
-    ) -> Result<(), Error> {
-        self.complete_setup_atomically(
-            config_values,
-            secrets,
-            notification_configs,
-            admin_username,
-            password_hash,
-        )
-        .await
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::adapter::persistence::Database;
+    use crate::domain::common::event::AuditEvent;
     use crate::domain::identity::auth::{DEFAULT_ADMIN_USERNAME, ROLE_ADMIN};
     use crate::interface::error::Error;
 
@@ -335,7 +286,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_notification_config_reenables_existing_channel() {
+    async fn saving_a_notification_channel_reenables_it() {
         let db = Database::new(":memory:").await.expect("database");
         db.pool
             .conn_and_then(|conn| {
@@ -348,13 +299,69 @@ mod tests {
             .await
             .expect("seed disabled channel");
 
-        db.set_notification_config("telegram", r#"{"chat_id":"new"}"#)
+        db.save_notification_channel_atomically("telegram", r#"{"chat_id":"new"}"#, Vec::new(), audit())
             .await
-            .expect("set config");
+            .expect("save channel");
 
         assert_eq!(
             db.get_notification_config("telegram").await.unwrap().as_deref(),
             Some(r#"{"chat_id":"new"}"#)
         );
+    }
+
+    #[tokio::test]
+    async fn notification_channel_secret_and_audit_commit_together() {
+        let db = Database::new(":memory:").await.expect("database");
+        let audit_rows_before = db.list_audit_logs().await.expect("audit").len();
+
+        db.save_notification_channel_atomically(
+            "telegram",
+            r#"{"chat_id":"42"}"#,
+            vec![("telegram_bot_token".to_string(), "sealed-token".to_string())],
+            audit(),
+        )
+        .await
+        .expect("save channel");
+
+        assert_eq!(
+            db.get_app_secret("telegram_bot_token").await.unwrap().as_deref(),
+            Some("sealed-token")
+        );
+        assert_eq!(db.list_audit_logs().await.expect("audit").len(), audit_rows_before + 1);
+    }
+
+    #[tokio::test]
+    async fn notification_channel_write_rolls_back_when_a_statement_fails() {
+        let db = Database::new(":memory:").await.expect("database");
+        db.pool
+            .conn_and_then(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'audit down'); END;",
+                )?;
+                Ok::<(), Error>(())
+            })
+            .await
+            .expect("install failing trigger");
+
+        let result = db
+            .save_notification_channel_atomically(
+                "telegram",
+                r#"{"chat_id":"42"}"#,
+                vec![("telegram_bot_token".to_string(), "sealed-token".to_string())],
+                audit(),
+            )
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(db.get_app_secret("telegram_bot_token").await.unwrap(), None);
+        assert_eq!(db.get_notification_config("telegram").await.unwrap(), None);
+    }
+
+    fn audit() -> AuditEvent {
+        AuditEvent {
+            actor: "tester".to_string(),
+            action: "notification_config_update".to_string(),
+            detail: "{}".to_string(),
+        }
     }
 }

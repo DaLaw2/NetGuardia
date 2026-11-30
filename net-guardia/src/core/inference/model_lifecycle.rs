@@ -13,14 +13,18 @@ use crate::core::inference::runner::Inference;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::constants::AUDIT_ACTOR_SECURITY_ADMIN_PREFIX;
 use crate::domain::detection::error::MLError;
+use crate::domain::detection::model_source::ModelInfo;
 use crate::interface::error::Error;
 use crate::interface::system::audit::AuditRepo;
 
 const AUDIT_ACTION_MODEL_DORMANT: &str = "model_dormant";
 const AUDIT_ACTION_MODEL_ENABLE: &str = "model_enable";
+const AUDIT_ACTION_MODEL_RELOAD: &str = "model_reload";
+const AUDIT_ACTOR_SYSTEM: &str = "system";
 
-/// Operator-driven transitions of the active model source. Each transition is recorded in the
-/// audit chain before it is reported as done; a failed audit write rolls the transition back.
+/// Transitions of the active model source, whether an operator asked for them or the model files
+/// changed on disk. Each transition is recorded in the audit chain before it is reported as done;
+/// a failed audit write rolls the transition back.
 pub struct ModelLifecycleService {
     inference: Arc<Inference>,
     app_config: Arc<ArcSwap<AppConfig>>,
@@ -56,15 +60,47 @@ impl ModelLifecycleService {
 
         let before_json = serde_json::to_value(&before_status).map_err(CodecError::SerializeFailed)?;
         let detail = serde_json::json!({ "before": before_json }).to_string();
-        self.record_required_audit(actor_username, AUDIT_ACTION_MODEL_DORMANT, &detail)
+        let actor = format!("{AUDIT_ACTOR_SECURITY_ADMIN_PREFIX}@{actor_username}");
+        self.record_required_audit(&actor, AUDIT_ACTION_MODEL_DORMANT, &detail)
             .await?;
 
         self.inference.swap_state(ModelSourceState::Dormant);
         Ok(ModelDormantOutcome::MadeDormant)
     }
 
-    /// Reloads the model on disk. An activation is kept only once its audit row is written.
+    /// Reloads the model on disk on an operator's request. An activation is kept only once its
+    /// audit row is written.
     pub async fn enable_current(&self, actor_username: &str) -> Result<ModelReloadOutcome, Error> {
+        let (before_state, before_json, outcome) = self.reload().await?;
+        if let ModelReloadOutcome::Active { ref info } = outcome {
+            let detail = serde_json::json!({
+                "before": before_json,
+                "after": active_detail(info),
+            })
+            .to_string();
+            let actor = format!("{AUDIT_ACTOR_SECURITY_ADMIN_PREFIX}@{actor_username}");
+            self.audit_or_restore(before_state, &actor, AUDIT_ACTION_MODEL_ENABLE, &detail)
+                .await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Reloads the model after its files changed on disk. Every resulting transition is audited
+    /// as a system action; if the audit row cannot be written the previous state is restored.
+    pub async fn reload_after_file_change(&self) -> Result<ModelReloadOutcome, Error> {
+        let (before_state, before_json, outcome) = self.reload().await?;
+        let after = match outcome {
+            ModelReloadOutcome::Active { ref info } => active_detail(info),
+            ModelReloadOutcome::Dormant => serde_json::json!({ "state": "dormant" }),
+            ModelReloadOutcome::Error { ref msg, .. } => serde_json::json!({ "state": "error", "error": msg }),
+        };
+        let detail = serde_json::json!({ "before": before_json, "after": after }).to_string();
+        self.audit_or_restore(before_state, AUDIT_ACTOR_SYSTEM, AUDIT_ACTION_MODEL_RELOAD, &detail)
+            .await?;
+        Ok(outcome)
+    }
+
+    async fn reload(&self) -> Result<(ModelSourceState, serde_json::Value, ModelReloadOutcome), Error> {
         let before_state = self.inference.model_source_state();
         let before_json = serde_json::to_value(before_state.to_status()).map_err(CodecError::SerializeFailed)?;
 
@@ -82,38 +118,44 @@ impl ModelLifecycleService {
         })
         .await
         .map_err(MLError::ModelReloadTaskFailed)?;
-
-        if let ModelReloadOutcome::Active { ref info } = outcome {
-            let detail = serde_json::json!({
-                "before": before_json,
-                "after": {
-                    "name": info.name(),
-                    "adapter_kind": info.adapter_kind(),
-                    "loaded_at_secs": info.loaded_at_secs,
-                    "features_count": info.features_count(),
-                },
-            })
-            .to_string();
-            if let Err(err) = self
-                .record_required_audit(actor_username, AUDIT_ACTION_MODEL_ENABLE, &detail)
-                .await
-            {
-                self.inference.swap_state(before_state);
-                return Err(err);
-            }
-        }
-        Ok(outcome)
+        Ok((before_state, before_json, outcome))
     }
 
-    async fn record_required_audit(&self, actor_username: &str, action: &str, detail: &str) -> Result<(), Error> {
-        let actor = format!("{AUDIT_ACTOR_SECURITY_ADMIN_PREFIX}@{actor_username}");
-        if let Err(err) = self.audit_repo.insert_audit_log(&actor, action, detail).await {
-            log!(AuditLog::AuditDbWriteFailed(err.to_string(), actor, action.to_string()));
-            return Err(MLError::LifecycleAuditFailed(action, err).into());
+    async fn audit_or_restore(
+        &self,
+        before_state: ModelSourceState,
+        actor: &str,
+        action: &str,
+        detail: &str,
+    ) -> Result<(), Error> {
+        if let Err(err) = self.record_required_audit(actor, action, detail).await {
+            self.inference.swap_state(before_state);
+            return Err(err);
         }
-        log!(AuditLog::AuditEvent(actor, action.to_string()));
         Ok(())
     }
+
+    async fn record_required_audit(&self, actor: &str, action: &str, detail: &str) -> Result<(), Error> {
+        if let Err(err) = self.audit_repo.insert_audit_log(actor, action, detail).await {
+            log!(AuditLog::AuditDbWriteFailed(
+                err.to_string(),
+                actor.to_string(),
+                action.to_string()
+            ));
+            return Err(MLError::LifecycleAuditFailed(action, err).into());
+        }
+        log!(AuditLog::AuditEvent(actor.to_string(), action.to_string()));
+        Ok(())
+    }
+}
+
+fn active_detail(info: &ModelInfo) -> serde_json::Value {
+    serde_json::json!({
+        "name": info.name(),
+        "adapter_kind": info.adapter_kind(),
+        "loaded_at_secs": info.loaded_at_secs,
+        "features_count": info.features_count(),
+    })
 }
 
 #[cfg(test)]
@@ -201,5 +243,30 @@ mod tests {
         let outcome = service.make_dormant("alice").await.expect("no-op");
 
         assert!(matches!(outcome, ModelDormantOutcome::AlreadyDormant));
+    }
+
+    #[tokio::test]
+    async fn file_change_reload_is_audited_as_a_system_action() {
+        let db = Arc::new(Database::new(":memory:").await.expect("database"));
+        let (service, inference) = service(error_state(), db.clone());
+
+        let outcome = service.reload_after_file_change().await.expect("reload");
+
+        assert!(matches!(outcome, ModelReloadOutcome::Dormant));
+        assert!(inference.model_source_status().is_dormant());
+        let rows = db.list_audit_logs().await.expect("audit rows");
+        let row = rows
+            .iter()
+            .find(|row| row.action == AUDIT_ACTION_MODEL_RELOAD)
+            .expect("reload audit row");
+        assert_eq!(row.actor, AUDIT_ACTOR_SYSTEM);
+    }
+
+    #[tokio::test]
+    async fn file_change_reload_is_rolled_back_when_audit_fails() {
+        let (service, inference) = service(error_state(), Arc::new(FailingAuditRepo));
+
+        assert!(service.reload_after_file_change().await.is_err());
+        assert!(!inference.model_source_status().is_dormant());
     }
 }

@@ -2,12 +2,13 @@ use std::fmt::Write;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use rusqlite::{Error as RusqliteError, params};
+use rusqlite::{Error as RusqliteError, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use super::Database;
 use crate::common::error::database::DatabaseError;
 use crate::domain::common::audit::AuditLogEntry;
+use crate::domain::common::event::AuditEvent;
 use crate::interface::error::Error;
 use crate::interface::system::audit::AuditRepo;
 
@@ -40,28 +41,36 @@ fn audit_log_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLo
     })
 }
 
+/// Appends one row to the hash-chained audit log inside `tx`, so a control-plane mutation and
+/// its audit row commit or roll back together.
+pub(super) fn append_audit_row(tx: &Transaction<'_>, event: &AuditEvent) -> Result<(), Error> {
+    let ts = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let prev_hash: String = match tx.query_row("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1", [], |row| {
+        row.get(0)
+    }) {
+        Ok(hash) => hash,
+        Err(RusqliteError::QueryReturnedNoRows) => String::new(),
+        Err(err) => return Err(err.into()),
+    };
+    let row_hash = audit_row_hash(&ts, &event.actor, &event.action, &event.detail, &prev_hash);
+    tx.execute(
+        "INSERT INTO audit_log (ts, actor, action, detail, prev_hash, row_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ts, event.actor, event.action, event.detail, prev_hash, row_hash],
+    )?;
+    Ok(())
+}
+
 impl Database {
     pub async fn insert_audit_log(&self, actor: &str, action: &str, detail: &str) -> Result<(), Error> {
-        let actor = actor.to_string();
-        let action = action.to_string();
-        let detail = detail.to_string();
+        let event = AuditEvent {
+            actor: actor.to_string(),
+            action: action.to_string(),
+            detail: detail.to_string(),
+        };
         self.pool
             .conn_mut_and_then(move |conn| {
-                let ts = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
                 let tx = conn.transaction()?;
-                let prev_hash: String =
-                    match tx.query_row("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1", [], |row| {
-                        row.get(0)
-                    }) {
-                        Ok(hash) => hash,
-                        Err(RusqliteError::QueryReturnedNoRows) => String::new(),
-                        Err(err) => return Err(err.into()),
-                    };
-                let row_hash = audit_row_hash(&ts, &actor, &action, &detail, &prev_hash);
-                tx.execute(
-                    "INSERT INTO audit_log (ts, actor, action, detail, prev_hash, row_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![ts, actor, action, detail, prev_hash, row_hash],
-                )?;
+                append_audit_row(&tx, &event)?;
                 tx.commit()?;
                 Ok::<(), Error>(())
             })

@@ -13,7 +13,6 @@ use crate::adapter::persistence::Database;
 use crate::common::error::crypto::CryptoError;
 use crate::common::log::crypto::CryptoLog;
 use crate::interface::error::Error;
-use crate::interface::system::config_repo::ConfigRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 
 const ENVELOPE_FIELD_CIPHERTEXT: &str = "ct";
@@ -131,24 +130,20 @@ impl SecretStore {
     }
 }
 
+impl SecretStore {
+    /// Seals `plaintext` into the on-disk envelope format; only persistence adapters call this.
+    pub fn encrypt_envelope(&self, plaintext: &str) -> Result<String, Error> {
+        self.encrypt(plaintext)
+    }
+}
+
 #[async_trait::async_trait]
 impl SecretStorePort for SecretStore {
     async fn get_secret(&self, key: &str) -> Result<Option<String>, Error> {
-        let repo: &dyn ConfigRepo = self.database.as_ref();
-        match repo.get_app_secret(key).await? {
+        match self.database.get_app_secret(key).await? {
             Some(envelope_json) => Ok(Some(self.decrypt(&envelope_json)?)),
             None => Ok(None),
         }
-    }
-
-    async fn set_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
-        let envelope = self.encrypt(plaintext)?;
-        let repo: &dyn ConfigRepo = self.database.as_ref();
-        repo.set_app_secret(key, &envelope).await
-    }
-
-    fn encrypt_envelope(&self, plaintext: &str) -> Result<String, Error> {
-        self.encrypt(plaintext)
     }
 }
 

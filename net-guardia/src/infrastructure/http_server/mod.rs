@@ -224,7 +224,6 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
     let suricata_manager = runtime.observability.suricata_manager.clone();
 
     let threat_tx = runtime.foundation.channels.threat_tx.clone();
-    let audit_tx = runtime.foundation.channels.audit_tx.clone();
 
     let setup_complete = params.setup_complete;
     let ready = params.ready;
@@ -294,8 +293,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
             .app_data(web::Data::from(readiness.clone()))
             .app_data(web::Data::new(force_https.clone()))
             .app_data(web::Data::from(shutdown_handle.clone() as Arc<dyn SystemCommandPort>))
-            .app_data(web::Data::new(threat_tx.clone()))
-            .app_data(web::Data::new(audit_tx.clone()));
+            .app_data(web::Data::new(threat_tx.clone()));
         app.wrap(SetupGuard)
             .configure(api_routes::configure_authenticated_api)
             .service(routes::initialize())

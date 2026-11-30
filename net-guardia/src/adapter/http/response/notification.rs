@@ -24,11 +24,14 @@ struct TelegramConfigRequest {
 }
 
 async fn set_telegram_config(
-    _auth: AuthClaims,
+    auth: AuthClaims,
     svc: web::Data<NotificationService>,
     body: web::Json<TelegramConfigRequest>,
 ) -> HttpResponse {
-    ok_or_error(svc.set_telegram_config(&body.bot_token, &body.chat_id).await)
+    ok_or_error(
+        svc.set_telegram_config(&body.bot_token, &body.chat_id, &auth.username)
+            .await,
+    )
 }
 
 async fn test_telegram(_auth: AuthClaims, svc: web::Data<NotificationService>) -> HttpResponse {

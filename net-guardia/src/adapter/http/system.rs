@@ -100,11 +100,12 @@ fn updated_keys_need_http_restart(updated: &[String]) -> bool {
 }
 
 async fn update_config(
+    auth: AuthClaims,
     body: web::Json<serde_json::Value>,
     svc: web::Data<ConfigService>,
     handle: web::Data<dyn SystemCommandPort>,
 ) -> impl Responder {
-    match svc.update_config(&body).await {
+    match svc.update_config(&body, &auth.username).await {
         Ok(update) => {
             if updated_keys_need_http_restart(&update.restart_required) {
                 let triggered = handle.trigger_restart();

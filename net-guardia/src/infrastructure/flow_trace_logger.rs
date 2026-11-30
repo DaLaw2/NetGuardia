@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
 use macros::log;
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 
 use crate::common::log::audit::AuditLog;
 use crate::domain::common::event::AuditEvent;
@@ -49,7 +49,7 @@ impl TrafficLogger {
         header: Vec<String>,
         policy: RotationPolicy,
         channel_capacity: usize,
-        audit_tx: Option<broadcast::Sender<AuditEvent>>,
+        audit_tx: Option<mpsc::Sender<AuditEvent>>,
         store: Arc<dyn FlowTraceStore>,
     ) -> Result<Self, io::Error> {
         let directory = base_path
@@ -107,7 +107,7 @@ fn writer_loop(
     directory: PathBuf,
     header: Vec<String>,
     policy: RotationPolicy,
-    audit_tx: Option<broadcast::Sender<AuditEvent>>,
+    audit_tx: Option<mpsc::Sender<AuditEvent>>,
     store: Arc<dyn FlowTraceStore>,
 ) {
     let mut active = match open_active_file(store.as_ref(), &directory, &header) {
@@ -159,7 +159,7 @@ fn writer_loop(
     }
 }
 
-fn emit_flow_trace_stop_audit(audit_tx: Option<&broadcast::Sender<AuditEvent>>, reason: &str, directory: &Path) {
+fn emit_flow_trace_stop_audit(audit_tx: Option<&mpsc::Sender<AuditEvent>>, reason: &str, directory: &Path) {
     let Some(tx) = audit_tx else {
         return;
     };
@@ -173,10 +173,10 @@ fn emit_flow_trace_stop_audit(audit_tx: Option<&broadcast::Sender<AuditEvent>>, 
         action: AUDIT_ACTION_FLOW_TRACE_STOPPED.to_string(),
         detail,
     };
-    if let Err(err) = tx.send(audit) {
+    if let Err(err) = tx.blocking_send(audit) {
         let event = err.0;
         log!(AuditLog::AuditPublishFailed(
-            "no active audit receivers",
+            "control audit queue closed",
             event.actor,
             event.action
         ));
@@ -213,14 +213,14 @@ mod tests {
         dir
     }
 
-    #[tokio::test]
-    async fn stop_audit_reaches_subscriber_when_sender_provided() {
-        let (tx, mut rx) = broadcast::channel::<AuditEvent>(256);
+    #[test]
+    fn stop_audit_reaches_subscriber_when_sender_provided() {
+        let (tx, mut rx) = mpsc::channel::<AuditEvent>(256);
 
         let dir = scratch_dir("audit-emit");
         emit_flow_trace_stop_audit(Some(&tx), "FIFO sweep failed: perm denied", &dir);
 
-        let event = rx.recv().await.expect("audit event must be delivered");
+        let event = rx.blocking_recv().expect("audit event must be delivered");
         assert_eq!(event.actor, "system");
         assert_eq!(event.action, "flow_trace_stopped");
         let parsed: serde_json::Value = serde_json::from_str(&event.detail).unwrap();

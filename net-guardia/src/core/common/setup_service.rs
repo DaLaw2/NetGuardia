@@ -3,9 +3,9 @@ use std::sync::Arc;
 use crate::common::error::system::SystemError;
 use crate::domain::identity::auth::DEFAULT_ADMIN_USERNAME;
 use crate::domain::identity::validation::validate_password;
+use crate::domain::notification::credentials::{SMTP_PASSWORD_SECRET, TelegramCredentials};
 use crate::interface::error::Error;
 use crate::interface::identity::password_hasher::PasswordHasher;
-use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
 
 #[derive(Debug, Clone)]
@@ -25,33 +25,24 @@ pub struct CompleteSetupInput {
 
 pub struct SetupService {
     repo: Arc<dyn SetupRepo>,
-    secrets: Arc<dyn SecretStorePort>,
     password_hasher: Arc<dyn PasswordHasher>,
 }
 
 impl SetupService {
-    pub fn new(
-        repo: Arc<dyn SetupRepo>,
-        secrets: Arc<dyn SecretStorePort>,
-        password_hasher: Arc<dyn PasswordHasher>,
-    ) -> Self {
-        Self {
-            repo,
-            secrets,
-            password_hasher,
-        }
+    pub fn new(repo: Arc<dyn SetupRepo>, password_hasher: Arc<dyn PasswordHasher>) -> Self {
+        Self { repo, password_hasher }
     }
 
     pub async fn complete_setup(&self, input: CompleteSetupInput) -> Result<(), Error> {
         validate_setup_input(&input)?;
         let password_hash = self.password_hasher.hash_password(&input.admin_password)?;
-        let state = prepare_setup_state(&input, self.secrets.as_ref())?;
+        let state = prepare_setup_state(&input);
 
         self.repo
             .complete_setup_atomically(
                 state.config_values,
                 state.secret_values,
-                state.notification_configs,
+                state.telegram,
                 DEFAULT_ADMIN_USERNAME,
                 &password_hash,
             )
@@ -62,7 +53,7 @@ impl SetupService {
 struct SetupState {
     config_values: Vec<(String, String)>,
     secret_values: Vec<(String, String)>,
-    notification_configs: Vec<(String, String)>,
+    telegram: Option<TelegramCredentials>,
 }
 
 fn validate_setup_input(input: &CompleteSetupInput) -> Result<(), Error> {
@@ -133,13 +124,12 @@ pub fn is_valid_interface_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
 }
 
-fn prepare_setup_state(input: &CompleteSetupInput, secrets: &dyn SecretStorePort) -> Result<SetupState, Error> {
+fn prepare_setup_state(input: &CompleteSetupInput) -> SetupState {
     let mut config_values = vec![
         ("ingress_interface".to_string(), input.ingress_interface.clone()),
         ("egress_interface".to_string(), input.egress_interface.clone()),
     ];
     let mut secret_values = Vec::new();
-    let mut notification_configs = Vec::new();
 
     if let Some(port) = input.http_port {
         config_values.push(("http_port".to_string(), port.to_string()));
@@ -155,31 +145,25 @@ fn prepare_setup_state(input: &CompleteSetupInput, secrets: &dyn SecretStorePort
         config_values.push(("smtp_username".to_string(), user));
     }
     if let Some(pass) = input.smtp_password.as_deref().filter(|value| !value.trim().is_empty()) {
-        secret_values.push(("smtp_password".to_string(), secrets.encrypt_envelope(pass)?));
-        config_values.push(("smtp_password".to_string(), "__encrypted__".to_string()));
+        secret_values.push((SMTP_PASSWORD_SECRET.to_string(), pass.to_string()));
     }
     if let Some(recipient) = trimmed_text_value(&input.smtp_recipient) {
         config_values.push(("smtp_recipient".to_string(), recipient));
     }
 
-    if let (Some(token), Some(chat_id)) = (
+    let telegram = match (
         trimmed_text_value(&input.telegram_bot_token),
         trimmed_text_value(&input.telegram_chat_id),
     ) {
-        secret_values.push(("telegram_bot_token".to_string(), secrets.encrypt_envelope(&token)?));
-        let config_json = serde_json::json!({
-            "bot_token": "__encrypted__",
-            "chat_id": chat_id,
-        })
-        .to_string();
-        notification_configs.push(("telegram".to_string(), config_json));
-    }
+        (Some(bot_token), Some(chat_id)) => Some(TelegramCredentials { bot_token, chat_id }),
+        _ => None,
+    };
 
-    Ok(SetupState {
+    SetupState {
         config_values,
         secret_values,
-        notification_configs,
-    })
+        telegram,
+    }
 }
 
 fn has_text(value: &Option<String>) -> bool {
@@ -209,7 +193,7 @@ mod tests {
     struct Commit {
         config_values: Vec<(String, String)>,
         secret_values: Vec<(String, String)>,
-        notification_configs: Vec<(String, String)>,
+        telegram: Option<TelegramCredentials>,
         admin_username: String,
         password_hash: String,
     }
@@ -220,35 +204,18 @@ mod tests {
             &self,
             config_values: Vec<(String, String)>,
             secrets: Vec<(String, String)>,
-            notification_configs: Vec<(String, String)>,
+            telegram: Option<TelegramCredentials>,
             admin_username: &str,
             password_hash: &str,
         ) -> Result<(), Error> {
             self.commits.lock().push(Commit {
                 config_values,
                 secret_values: secrets,
-                notification_configs,
+                telegram,
                 admin_username: admin_username.to_string(),
                 password_hash: password_hash.to_string(),
             });
             Ok(())
-        }
-    }
-
-    struct MockSecretStore;
-
-    #[async_trait]
-    impl SecretStorePort for MockSecretStore {
-        async fn get_secret(&self, _key: &str) -> Result<Option<String>, Error> {
-            Ok(None)
-        }
-
-        async fn set_secret(&self, _key: &str, _plaintext: &str) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn encrypt_envelope(&self, plaintext: &str) -> Result<String, Error> {
-            Ok(format!("encrypted:{plaintext}"))
         }
     }
 
@@ -283,7 +250,7 @@ mod tests {
     #[tokio::test]
     async fn complete_setup_prepares_atomic_commit_state() {
         let repo = Arc::new(MockSetupRepo::default());
-        let service = SetupService::new(repo.clone(), Arc::new(MockSecretStore), Arc::new(MockPasswordHasher));
+        let service = SetupService::new(repo.clone(), Arc::new(MockPasswordHasher));
 
         service.complete_setup(valid_input()).await.expect("complete setup");
 
@@ -297,28 +264,20 @@ mod tests {
                 .config_values
                 .contains(&("ingress_interface".to_string(), "eth0".to_string()))
         );
-        assert!(
-            commit
-                .config_values
-                .contains(&("smtp_password".to_string(), "__encrypted__".to_string()))
-        );
+        assert!(!commit.config_values.iter().any(|(key, _)| key == "smtp_password"));
         assert!(
             commit
                 .secret_values
-                .contains(&("smtp_password".to_string(), "encrypted:smtp-secret".to_string()))
+                .contains(&("smtp_password".to_string(), "smtp-secret".to_string()))
         );
-        assert!(
-            commit
-                .secret_values
-                .contains(&("telegram_bot_token".to_string(), "encrypted:token".to_string()))
-        );
-        assert_eq!(commit.notification_configs.len(), 1);
+        let telegram = commit.telegram.as_ref().expect("telegram credentials");
+        assert_eq!(telegram.bot_token, "token");
     }
 
     #[tokio::test]
     async fn complete_setup_trims_text_config_values_before_commit() {
         let repo = Arc::new(MockSetupRepo::default());
-        let service = SetupService::new(repo.clone(), Arc::new(MockSecretStore), Arc::new(MockPasswordHasher));
+        let service = SetupService::new(repo.clone(), Arc::new(MockPasswordHasher));
         let mut input = valid_input();
         input.smtp_host = Some(" smtp.example.test ".to_string());
         input.smtp_username = Some(" mailer ".to_string());
@@ -349,22 +308,17 @@ mod tests {
         assert!(
             commit
                 .secret_values
-                .contains(&("smtp_password".to_string(), "encrypted: smtp-secret ".to_string()))
+                .contains(&("smtp_password".to_string(), " smtp-secret ".to_string()))
         );
-        assert!(
-            commit
-                .secret_values
-                .contains(&("telegram_bot_token".to_string(), "encrypted:token".to_string()))
-        );
-        let telegram_config: serde_json::Value =
-            serde_json::from_str(&commit.notification_configs[0].1).expect("telegram config json");
-        assert_eq!(telegram_config.get("chat_id").and_then(|v| v.as_str()), Some("chat"));
+        let telegram = commit.telegram.as_ref().expect("telegram credentials");
+        assert_eq!(telegram.bot_token, "token");
+        assert_eq!(telegram.chat_id, "chat");
     }
 
     #[tokio::test]
     async fn complete_setup_rejects_invalid_input_before_commit() {
         let repo = Arc::new(MockSetupRepo::default());
-        let service = SetupService::new(repo.clone(), Arc::new(MockSecretStore), Arc::new(MockPasswordHasher));
+        let service = SetupService::new(repo.clone(), Arc::new(MockPasswordHasher));
         let mut input = valid_input();
         input.egress_interface = input.ingress_interface.clone();
 
@@ -377,7 +331,7 @@ mod tests {
     #[tokio::test]
     async fn complete_setup_rejects_partial_telegram_before_commit() {
         let repo = Arc::new(MockSetupRepo::default());
-        let service = SetupService::new(repo.clone(), Arc::new(MockSecretStore), Arc::new(MockPasswordHasher));
+        let service = SetupService::new(repo.clone(), Arc::new(MockPasswordHasher));
         let mut input = valid_input();
         input.telegram_chat_id = None;
 
@@ -390,7 +344,7 @@ mod tests {
     #[tokio::test]
     async fn complete_setup_rejects_partial_smtp_before_commit() {
         let repo = Arc::new(MockSetupRepo::default());
-        let service = SetupService::new(repo.clone(), Arc::new(MockSecretStore), Arc::new(MockPasswordHasher));
+        let service = SetupService::new(repo.clone(), Arc::new(MockPasswordHasher));
         let mut input = valid_input();
         input.smtp_password = Some("   ".to_string());
 
@@ -412,7 +366,7 @@ mod tests {
     async fn complete_setup_rejects_zero_ports_before_commit() {
         for mutate in [set_http_port_zero as fn(&mut CompleteSetupInput), set_smtp_port_zero] {
             let repo = Arc::new(MockSetupRepo::default());
-            let service = SetupService::new(repo.clone(), Arc::new(MockSecretStore), Arc::new(MockPasswordHasher));
+            let service = SetupService::new(repo.clone(), Arc::new(MockPasswordHasher));
             let mut input = valid_input();
             mutate(&mut input);
 

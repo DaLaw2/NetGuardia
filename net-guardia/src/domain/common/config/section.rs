@@ -117,6 +117,15 @@ impl ConfigSection {
     }
 }
 
+impl ConfigSection {
+    pub fn secret_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Smtp => SmtpConfig::SECRET_KEYS,
+            _ => &[],
+        }
+    }
+}
+
 fn visit_keys(keys: &'static [&'static str], visit: &mut impl FnMut(&'static str)) {
     for key in keys {
         visit(key);

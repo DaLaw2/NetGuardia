@@ -14,24 +14,17 @@ use crate::common::log::notification::NotificationLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::notification::alert::AlertPayload;
 use crate::interface::error::Error;
-use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory};
-use crate::interface::system::config_repo::ConfigRepo;
-use crate::interface::system::secret_store::SecretStorePort;
+use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory, TelegramConfigStore};
 
 pub struct TelegramAdapter {
     client: Client,
-    notif: Arc<dyn ConfigRepo + Send + Sync>,
+    credentials: Arc<dyn TelegramConfigStore>,
     config: Arc<ArcSwap<AppConfig>>,
-    secrets: Option<Arc<dyn SecretStorePort>>,
     rate_state: AtomicU64,
 }
 
 impl TelegramAdapter {
-    pub fn new(
-        notif: Arc<dyn ConfigRepo + Send + Sync>,
-        config: Arc<ArcSwap<AppConfig>>,
-        secrets: Option<Arc<dyn SecretStorePort>>,
-    ) -> Result<Self, Error> {
+    pub fn new(credentials: Arc<dyn TelegramConfigStore>, config: Arc<ArcSwap<AppConfig>>) -> Result<Self, Error> {
         let client = Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
@@ -39,33 +32,15 @@ impl TelegramAdapter {
 
         Ok(Self {
             client,
-            notif,
+            credentials,
             config,
-            secrets,
             rate_state: AtomicU64::new(0),
         })
     }
 
     async fn get_config(&self) -> Result<Option<(String, String)>, Error> {
-        match self.notif.get_notification_config("telegram").await? {
-            Some(json_str) => {
-                let config: serde_json::Value =
-                    serde_json::from_str(&json_str).map_err(NotificationError::TelegramRequestFailed)?;
-                let mut token = config.get("bot_token").and_then(|v| v.as_str()).map(|s| s.to_string());
-                let chat_id = config.get("chat_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-                if token.as_deref() == Some("__encrypted__")
-                    && let Some(ss) = self.secrets.as_ref()
-                {
-                    token = ss.get_secret("telegram_bot_token").await?;
-                }
-
-                match (token, chat_id) {
-                    (Some(t), Some(c)) if !t.is_empty() && !c.is_empty() => Ok(Some((t, c))),
-                    _ => Ok(None),
-                }
-            }
-            None => Ok(None),
-        }
+        let credentials = self.credentials.load_telegram_credentials().await?;
+        Ok(credentials.map(|credentials| (credentials.bot_token, credentials.chat_id)))
     }
 
     fn rate_limit_max_messages(&self) -> u32 {
@@ -265,24 +240,19 @@ impl AlertNotifier for TelegramAdapter {
 }
 
 pub struct TelegramAdapterFactory {
-    notif: Arc<dyn ConfigRepo + Send + Sync>,
+    credentials: Arc<dyn TelegramConfigStore>,
     config: Arc<ArcSwap<AppConfig>>,
-    secrets: Option<Arc<dyn SecretStorePort>>,
 }
 
 impl TelegramAdapterFactory {
-    pub fn new(
-        notif: Arc<dyn ConfigRepo + Send + Sync>,
-        config: Arc<ArcSwap<AppConfig>>,
-        secrets: Option<Arc<dyn SecretStorePort>>,
-    ) -> Self {
-        Self { notif, config, secrets }
+    pub fn new(credentials: Arc<dyn TelegramConfigStore>, config: Arc<ArcSwap<AppConfig>>) -> Self {
+        Self { credentials, config }
     }
 }
 
 impl AlertNotifierFactory for TelegramAdapterFactory {
     fn create(&self) -> Result<Arc<dyn AlertNotifier>, Error> {
-        let adapter = TelegramAdapter::new(self.notif.clone(), self.config.clone(), self.secrets.clone())?;
+        let adapter = TelegramAdapter::new(self.credentials.clone(), self.config.clone())?;
         Ok(Arc::new(adapter))
     }
 }
