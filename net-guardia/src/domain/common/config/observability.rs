@@ -1,7 +1,6 @@
 use macros::config_settings;
 
 use crate::common::error::Error;
-use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "observability")]
@@ -19,10 +18,6 @@ pub struct ObservabilityConfig {
     pub log_live_default_limit: usize,
     #[setting(key = "log_live_max_limit", default = "2000")]
     pub log_live_max_limit: usize,
-    #[setting(key = "fusion_explain_scan_limit", default = "5000")]
-    pub fusion_explain_scan_limit: i64,
-    #[setting(key = "fusion_explain_response_cap", default = "200")]
-    pub fusion_explain_response_cap: usize,
     #[setting(key = "default_event_channel_capacity", default = "256")]
     pub default_event_channel_capacity: usize,
     #[setting(key = "drop_channel_capacity", default = "100")]
@@ -42,37 +37,9 @@ impl ObservabilityConfig {
             "observability.log_live_max_limit",
         )?;
         require_config_field(
-            self.fusion_explain_scan_limit > 0,
-            "observability.fusion_explain_scan_limit",
-        )?;
-        require_config_field(
-            self.fusion_explain_response_cap > 0,
-            "observability.fusion_explain_response_cap",
-        )?;
-        let response_cap = i64::try_from(self.fusion_explain_response_cap)
-            .map_err(|_| SystemError::InvalidConfigField("observability.fusion_explain_response_cap"))?;
-        require_config_field(
-            self.fusion_explain_scan_limit > response_cap,
-            "observability.fusion_explain_scan_limit",
-        )?;
-        require_config_field(
             self.default_event_channel_capacity > 0,
             "observability.default_event_channel_capacity",
         )?;
         require_config_field(self.drop_channel_capacity > 0, "observability.drop_channel_capacity")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ObservabilityConfig;
-
-    #[test]
-    fn fusion_explain_scan_limit_must_allow_truncation_detection() {
-        let mut cfg = ObservabilityConfig::defaults();
-        cfg.fusion_explain_scan_limit = 200;
-        cfg.fusion_explain_response_cap = 200;
-
-        assert!(cfg.validate().is_err());
     }
 }

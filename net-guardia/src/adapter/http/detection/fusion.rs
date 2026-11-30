@@ -1,14 +1,13 @@
-use std::cmp;
 use std::net::IpAddr;
 
 use actix_web::{HttpResponse, Responder, Scope, web};
-use arc_swap::ArcSwap;
 
 use crate::adapter::http::helpers::{bad_request, internal_error};
 use crate::core::detection::metrics::FusionMetrics;
 use crate::domain::common::audit::AuditLogEntry;
-use crate::domain::common::config::AppConfig;
 use crate::interface::system::audit::AuditRepo;
+
+const EXPLAIN_RESPONSE_CAP: usize = 200;
 
 pub fn initialize() -> Scope {
     web::scope("/fusion")
@@ -20,18 +19,13 @@ async fn get_metrics(metrics: web::Data<FusionMetrics>) -> impl Responder {
     HttpResponse::Ok().json(metrics.snapshot())
 }
 
-async fn explain_ip(
-    path: web::Path<String>,
-    audit: web::Data<dyn AuditRepo>,
-    app_config: web::Data<ArcSwap<AppConfig>>,
-) -> impl Responder {
+async fn explain_ip(path: web::Path<String>, audit: web::Data<dyn AuditRepo>) -> impl Responder {
     let src_ip = path.into_inner();
     let src_ip = match src_ip.parse::<IpAddr>() {
         Ok(ip) => ip.to_string(),
         Err(_) => return bad_request("Invalid source IP address"),
     };
-    let obs = app_config.load().observability.clone();
-    let query_limit = fusion_explain_query_limit(obs.fusion_explain_scan_limit, obs.fusion_explain_response_cap);
+    let query_limit = EXPLAIN_RESPONSE_CAP as i64 + 1;
     let mut entries = match audit.list_audit_logs_by_src_ip(&src_ip, query_limit).await {
         Ok(e) => e,
         Err(e) => {
@@ -39,9 +33,9 @@ async fn explain_ip(
         }
     };
 
-    let truncated = entries.len() > obs.fusion_explain_response_cap;
+    let truncated = entries.len() > EXPLAIN_RESPONSE_CAP;
     if truncated {
-        entries.truncate(obs.fusion_explain_response_cap);
+        entries.truncate(EXPLAIN_RESPONSE_CAP);
     }
     let matches: Vec<serde_json::Value> = entries.iter().map(render_fusion_evidence_entry).collect();
     HttpResponse::Ok().json(serde_json::json!({
@@ -50,11 +44,6 @@ async fn explain_ip(
         "truncated": truncated,
         "entries": matches,
     }))
-}
-
-fn fusion_explain_query_limit(scan_limit: i64, response_cap: usize) -> i64 {
-    let cap_plus_one = i64::try_from(response_cap.saturating_add(1)).unwrap_or(i64::MAX);
-    cmp::max(1, cmp::min(scan_limit, cap_plus_one))
 }
 
 #[cfg(test)]
