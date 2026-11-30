@@ -2,14 +2,14 @@ use aya_ebpf::macros::map;
 use aya_ebpf::maps::lpm_trie::Key;
 use aya_ebpf::maps::{LpmTrie, PerCpuArray};
 use net_guardia_abi::define::setting::MAX_DNS_BLACKLIST_ENTRIES;
-use net_guardia_abi::ebpf::dns;
-use net_guardia_abi::model::dns_suffix::{DnsLabelOffsets, DnsSuffix};
+use net_guardia_abi::ebpf::dns::{self, DnsQueryScratch};
+use net_guardia_abi::model::dns_suffix::DnsSuffix;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
 #[repr(C)]
 struct DnsScratch {
     key: Key<DnsSuffix>,
-    labels: DnsLabelOffsets,
+    query: DnsQueryScratch,
 }
 
 #[map]
@@ -24,7 +24,7 @@ pub fn is_blacklisted_query(start: usize, end: usize, pkt: &ParsedPacket) -> boo
         return false;
     };
     let scratch = unsafe { &mut *scratch };
-    match dns::encode_query_name(start, end, pkt, &mut scratch.labels, &mut scratch.key.data) {
+    match dns::encode_query_name(start, end, pkt, &mut scratch.query, &mut scratch.key.data) {
         Some(prefix_len) => {
             scratch.key.prefix_len = prefix_len;
             DNS_BLACKLIST.get(&scratch.key).is_some()

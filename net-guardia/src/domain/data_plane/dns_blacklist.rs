@@ -1,6 +1,6 @@
 use std::str;
 
-use net_guardia_abi::model::dns_suffix::{DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsLabelOffsets, DnsSuffix};
+use net_guardia_abi::model::dns_suffix::{DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsLabelOffsets, DnsSuffix, DnsWireName};
 
 use crate::domain::data_plane::error::EbpfError;
 
@@ -19,7 +19,8 @@ pub fn canonical_domain(domain: &str) -> String {
 /// subdomains.
 pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
     let domain = canonical_domain(domain);
-    let mut wire = Vec::with_capacity(DNS_SUFFIX_LEN + 1);
+    let mut wire = DnsWireName::zeroed();
+    let mut wire_len = 0;
     for label in domain.split('.') {
         let bytes = label.as_bytes();
         if bytes.is_empty() || bytes.len() > DNS_MAX_LABEL_LEN {
@@ -28,20 +29,23 @@ pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
         if !is_valid_domain_label(bytes) {
             Err(EbpfError::InvalidDnsDomain(format!("invalid label '{label}'")))?;
         }
-        wire.push(bytes.len() as u8);
-        wire.extend_from_slice(bytes);
         // An entry must fit its key whole; only query names may be cut.
-        if wire.len() >= DNS_SUFFIX_LEN {
+        if wire_len + 1 + bytes.len() >= DNS_SUFFIX_LEN {
             return Err(EbpfError::DnsDomainTooLong(domain));
         }
+        wire.data[wire_len] = bytes.len() as u8;
+        wire.data[wire_len + 1..wire_len + 1 + bytes.len()].copy_from_slice(bytes);
+        wire_len += 1 + bytes.len();
     }
-    wire.push(0);
+    wire.len = wire_len as u32 + 1;
 
     let mut suffix = DnsSuffix::zeroed();
     let mut labels = DnsLabelOffsets::zeroed();
     let prefix_len = suffix
-        .encode(&mut labels, |i| wire.get(i).copied())
+        .encode(&mut labels, &wire)
         .ok_or_else(|| EbpfError::InvalidDnsDomain(format!("'{domain}' cannot be encoded")))?;
+    // Bytes past the prefix are ignored by lookups; zero them so equal domains give equal keys.
+    suffix.data[(prefix_len / 8) as usize..].fill(0);
     Ok(DnsBlacklistKey { prefix_len, suffix })
 }
 
@@ -76,7 +80,7 @@ fn is_valid_domain_label(label: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use net_guardia_abi::ebpf::dns::encode_query_name;
+    use net_guardia_abi::ebpf::dns::{DnsQueryScratch, encode_query_name};
     use net_guardia_abi::ebpf::parsing::parse_packet;
     use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
@@ -108,8 +112,11 @@ mod tests {
         let end = start + frame.len();
         unsafe { parse_packet(start, end, &mut pkt) }?;
         let mut suffix = DnsSuffix::zeroed();
-        let mut labels = DnsLabelOffsets::zeroed();
-        let prefix_len = encode_query_name(start, end, &pkt, &mut labels, &mut suffix)?;
+        let mut scratch = DnsQueryScratch {
+            name: DnsWireName::zeroed(),
+            labels: DnsLabelOffsets::zeroed(),
+        };
+        let prefix_len = encode_query_name(start, end, &pkt, &mut scratch, &mut suffix)?;
         Some((prefix_len, suffix))
     }
 
@@ -127,7 +134,7 @@ mod tests {
         let other = kernel_query_key(&dns_query_frame(b"\x05xevil\x07example\x03com\x00")).expect("query");
 
         assert_eq!(entry.prefix_len, exact.0);
-        assert_eq!(entry.suffix.data, exact.1.data);
+        assert!(trie_matches(&entry, &exact));
         assert!(trie_matches(&entry, &child));
         assert!(!trie_matches(&entry, &other));
     }

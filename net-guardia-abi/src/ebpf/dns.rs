@@ -1,7 +1,7 @@
 use network_types::ip::IpProto;
 
 use crate::define::offset::MAX_PAYLOAD_OFFSET;
-use crate::model::dns_suffix::{DNS_MAX_NAME_LEN, DnsLabelOffsets, DnsSuffix};
+use crate::model::dns_suffix::{DNS_MAX_NAME_LEN, DnsLabelOffsets, DnsSuffix, DnsWireName};
 use crate::model::parsed_packet::ParsedPacket;
 
 const DNS_PORT: u16 = 53;
@@ -11,18 +11,26 @@ const DNS_QDCOUNT_OFFSET: usize = 4;
 const DNS_RESPONSE_FLAG: u8 = 0x80;
 /// Keeps payload offsets provably bounded for the verifier; covers [`MAX_PAYLOAD_OFFSET`].
 const PAYLOAD_OFFSET_MASK: usize = 0x1ff;
-/// Keeps name offsets provably bounded for the verifier; covers [`DNS_MAX_NAME_LEN`].
-const NAME_OFFSET_MASK: usize = 0xff;
+
+/// Working memory for [`encode_query_name`]; the XDP programs keep it in a per-CPU map.
+#[repr(C)]
+pub struct DnsQueryScratch {
+    pub name: DnsWireName,
+    pub labels: DnsLabelOffsets,
+}
 
 /// Encodes the question name of a DNS query over UDP into `suffix` and returns its trie prefix
 /// length in bits, or `None` when the packet is not a well-formed query. `pkt` must describe the
 /// frame between `start` and `end`; every read is checked against `end` and the UDP payload.
+///
+/// The name is first copied out of the packet in one straight loop, so the label walk in
+/// [`DnsSuffix::encode`] works on map memory and never forks verifier states on packet bounds.
 #[inline(always)]
 pub fn encode_query_name(
     start: usize,
     end: usize,
     pkt: &ParsedPacket,
-    labels: &mut DnsLabelOffsets,
+    scratch: &mut DnsQueryScratch,
     suffix: &mut DnsSuffix,
 ) -> Option<u32> {
     if pkt.protocol != IpProto::Udp as u8 || pkt.dst_port != DNS_PORT {
@@ -51,16 +59,17 @@ pub fn encode_query_name(
 
     let qname = dns + DNS_HEADER_LEN;
     let limit = (payload_len - DNS_HEADER_LEN).min(DNS_MAX_NAME_LEN);
-    suffix.encode(labels, |i| {
-        if i >= limit {
-            return None;
+    let mut copied = 0u32;
+    for (index, slot) in scratch.name.data.iter_mut().take(DNS_MAX_NAME_LEN).enumerate() {
+        let addr = qname + index;
+        if index >= limit || addr + 1 > end {
+            break;
         }
-        let addr = qname + (i & NAME_OFFSET_MASK);
-        if addr + 1 > end {
-            return None;
-        }
-        Some(unsafe { *(addr as *const u8) })
-    })
+        *slot = unsafe { *(addr as *const u8) };
+        copied = index as u32 + 1;
+    }
+    scratch.name.len = copied;
+    suffix.encode(&mut scratch.labels, &scratch.name)
 }
 
 #[cfg(test)]
@@ -96,8 +105,11 @@ mod tests {
         let end = start + frame.len();
         unsafe { parse_packet(start, end, &mut pkt) }?;
         let mut suffix = DnsSuffix::zeroed();
-        let mut labels = DnsLabelOffsets::zeroed();
-        let bits = encode_query_name(start, end, &pkt, &mut labels, &mut suffix)?;
+        let mut scratch = DnsQueryScratch {
+            name: DnsWireName::zeroed(),
+            labels: DnsLabelOffsets::zeroed(),
+        };
+        let bits = encode_query_name(start, end, &pkt, &mut scratch, &mut suffix)?;
         Some((suffix, bits))
     }
 
