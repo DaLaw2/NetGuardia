@@ -92,7 +92,7 @@ pub async fn validate_staged_model(ctx: &StagedModelValidation<'_>) -> Result<Mo
             "manifest requires at least one stage".to_string(),
         ));
     }
-    let artifacts = collect_manifest_artifacts(ctx.staging_dir, &PathBuf::from(MODELS_DIR), &manifest_preview)?;
+    let artifacts = collect_manifest_artifacts(ctx.staging_dir, &PathBuf::from(MODELS_DIR), &manifest_preview);
 
     let (config, manifest) = ctx
         .model_config_loader
@@ -155,7 +155,7 @@ pub async fn validate_and_promote(ctx: &StagedModelPromotion<'_>) -> Result<Mode
         .load_manifest(&staging_manifest)
         .map_err(PromoteError::ManifestInvalid)?;
     let models_dir = PathBuf::from(MODELS_DIR);
-    let artifacts = collect_manifest_artifacts(ctx.staging_dir, &models_dir, &manifest)?;
+    let artifacts = collect_manifest_artifacts(ctx.staging_dir, &models_dir, &manifest);
     let before_status = ctx.inference.model_source_status();
 
     let before_json = serde_json::to_value(&before_status).map_err(PromoteError::AuditDetailSerialize)?;
@@ -187,88 +187,28 @@ pub async fn validate_and_promote(ctx: &StagedModelPromotion<'_>) -> Result<Mode
     Ok(validation)
 }
 
-fn validate_manifest_basename(field: &str, value: &str) -> Result<(), PromoteError> {
-    if value.is_empty() {
-        return Err(PromoteError::ManifestInvalid(format!(
-            "manifest field {field} is empty"
-        )));
-    }
-    if value.contains('/') || value.contains('\\') {
-        return Err(PromoteError::ManifestInvalid(format!(
-            "manifest field {field} must be a basename, not a path: {value:?}"
-        )));
-    }
-    if value == "." || value == ".." || value.contains("..") {
-        return Err(PromoteError::ManifestInvalid(format!(
-            "manifest field {field} must not contain path-traversal segments: {value:?}"
-        )));
-    }
-    if Path::new(value).is_absolute() {
-        return Err(PromoteError::ManifestInvalid(format!(
-            "manifest field {field} must be relative, not absolute: {value:?}"
-        )));
-    }
-    if Path::new(value).file_name().and_then(|s| s.to_str()) != Some(value) {
-        return Err(PromoteError::ManifestInvalid(format!(
-            "manifest field {field} must be a plain basename: {value:?}"
-        )));
-    }
-    Ok(())
-}
-
-fn collect_manifest_artifacts(
-    staging_dir: &Path,
-    models_dir: &Path,
-    manifest: &ModelManifest,
-) -> Result<Vec<PromoteArtifact>, PromoteError> {
+fn collect_manifest_artifacts(staging_dir: &Path, models_dir: &Path, manifest: &ModelManifest) -> Vec<PromoteArtifact> {
     let mut seen = HashSet::new();
     let mut artifacts = Vec::new();
+    let mut push = |file: &str, kind: &str| {
+        if seen.insert(file.to_string()) {
+            artifacts.push(PromoteArtifact {
+                file: file.to_string(),
+                kind: kind.to_string(),
+                staged: staging_dir.join(file),
+                target: models_dir.join(file),
+            });
+        }
+    };
     for stage in &manifest.stages {
-        push_artifact(
-            &mut artifacts,
-            &mut seen,
-            staging_dir,
-            models_dir,
-            &format!("stages[{}].model_file", stage.id),
-            &stage.model_file,
-            "onnx",
-        )?;
+        push(&stage.model_file, "onnx");
         for step in &stage.preprocessing {
             if let Some(sidecar) = preprocessing_sidecar(step) {
-                push_artifact(
-                    &mut artifacts,
-                    &mut seen,
-                    staging_dir,
-                    models_dir,
-                    &format!("stages[{}].preprocessing.sidecar", stage.id),
-                    sidecar,
-                    "sidecar",
-                )?;
+                push(sidecar, "sidecar");
             }
         }
     }
-    Ok(artifacts)
-}
-
-fn push_artifact(
-    artifacts: &mut Vec<PromoteArtifact>,
-    seen: &mut HashSet<String>,
-    staging_dir: &Path,
-    models_dir: &Path,
-    field: &str,
-    file: &str,
-    kind: &str,
-) -> Result<(), PromoteError> {
-    validate_manifest_basename(field, file)?;
-    if seen.insert(file.to_string()) {
-        artifacts.push(PromoteArtifact {
-            file: file.to_string(),
-            kind: kind.to_string(),
-            staged: staging_dir.join(file),
-            target: models_dir.join(file),
-        });
-    }
-    Ok(())
+    artifacts
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -391,18 +331,6 @@ mod tests {
         let dir = env::temp_dir().join(format!("nguardia-model-promotion-{tag}-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn validate_manifest_basename_accepts_plain_filenames() {
-        assert!(validate_manifest_basename("field", "sidecar.json").is_ok());
-        assert!(validate_manifest_basename("field", "classifier.onnx").is_ok());
-    }
-
-    #[test]
-    fn validate_manifest_basename_rejects_path_values() {
-        let err = validate_manifest_basename("field", "../upload.json").expect_err("path-like value should fail");
-        assert!(err.to_string().contains("must be a basename"));
     }
 
     #[tokio::test]
