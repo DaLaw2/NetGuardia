@@ -25,6 +25,7 @@ use crate::core::identity::session_service::SessionService;
 use crate::core::identity::user_service::UserService;
 use crate::core::inference::drift_detector::{DriftDetectorHandle, DriftDetectorRunner};
 use crate::core::inference::inference_runtime::InferenceRuntime;
+use crate::core::inference::model_lifecycle::ModelLifecycleService;
 use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_promotion::PromoteGate;
 use crate::core::notification::alert_dispatcher::AlertDeliveryWorker;
@@ -126,6 +127,7 @@ pub struct DetectionRuntime {
     pub connection_start_rx: Option<mpsc::Receiver<ConnectionStart>>,
     pub promote_gate: Arc<PromoteGate>,
     pub model_promotion_deps: Arc<ModelPromotionDeps>,
+    pub model_lifecycle: Arc<ModelLifecycleService>,
 }
 
 pub struct ResponseRuntime {

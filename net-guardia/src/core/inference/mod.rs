@@ -6,6 +6,7 @@ pub mod engine;
 pub mod flow_tracker;
 pub mod inference_runtime;
 pub mod model_adapter;
+pub mod model_lifecycle;
 pub mod model_loader;
 pub mod model_promotion;
 pub mod model_watcher;

@@ -15,6 +15,7 @@ use crate::core::common::statistics::FlowStatistics;
 use crate::core::inference::connection_feed::ConnectionFeed;
 use crate::core::inference::drift_detector::{DriftDetectorHandle, DriftDetectorRunner};
 use crate::core::inference::inference_runtime::{InferencePorts, InferenceRuntime, InitialModel};
+use crate::core::inference::model_lifecycle::ModelLifecycleService;
 use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_promotion::PromoteGate;
 use crate::domain::common::config::AppConfig;
@@ -29,6 +30,7 @@ use crate::interface::detection::model_artifact_resolver::ModelArtifactResolver;
 use crate::interface::detection::model_config_loader::ModelConfigLoader;
 use crate::interface::detection::model_promotion_store::ModelPromotionStore;
 use crate::interface::detection::model_runtime::ModelRuntimeLoader;
+use crate::interface::system::audit::AuditRepo;
 
 pub fn build_detection(foundation: &FoundationRuntime) -> Result<DetectionRuntime, IOError> {
     let initial_model = load_initial_model(&PathBuf::from(MODELS_DIR).join(MANIFEST_FILENAME));
@@ -73,6 +75,12 @@ pub fn build_detection(foundation: &FoundationRuntime) -> Result<DetectionRuntim
         promotion_store: Arc::new(FsModelPromotionStore) as Arc<dyn ModelPromotionStore>,
         validation_gate,
     });
+    let model_lifecycle = Arc::new(ModelLifecycleService::new(
+        inference_runtime.ml_inference.clone(),
+        foundation.app_config.clone(),
+        model_promotion_deps.clone(),
+        foundation.database.clone() as Arc<dyn AuditRepo>,
+    ));
 
     Ok(DetectionRuntime {
         inference_runtime,
@@ -82,6 +90,7 @@ pub fn build_detection(foundation: &FoundationRuntime) -> Result<DetectionRuntim
         connection_start_rx: Some(connection_start_rx),
         promote_gate,
         model_promotion_deps,
+        model_lifecycle,
     })
 }
 
