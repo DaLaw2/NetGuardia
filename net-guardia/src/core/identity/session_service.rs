@@ -7,7 +7,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dashmap::DashMap;
 use rand::Rng;
 
-use crate::common::utils::security::constant_time_eq;
 use crate::domain::common::config::AppConfig;
 use crate::domain::identity::auth::Claims;
 
@@ -88,7 +87,7 @@ impl SessionService {
         if self.record_expired(&entry, now) {
             return CsrfTokenStatus::Expired;
         }
-        if constant_time_eq(&entry.csrf_token, csrf_token) {
+        if entry.csrf_token == csrf_token {
             CsrfTokenStatus::Valid
         } else {
             CsrfTokenStatus::Invalid

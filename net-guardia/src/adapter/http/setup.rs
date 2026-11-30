@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::adapter::http::helpers::{bad_request, conflict, internal_error};
 use crate::common::error::Error;
 use crate::common::error::system::SystemError;
-use crate::common::utils::security::constant_time_eq;
 use crate::core::common::setup_service::{CompleteSetupInput, SetupService, is_valid_interface_name};
 use crate::infrastructure::http_runtime::SetupCompleteFlag;
 
@@ -26,7 +25,7 @@ impl SetupToken {
     }
 
     fn validate(&self, candidate: &str) -> bool {
-        constant_time_eq(&self.token, candidate)
+        self.token == candidate
     }
 }
 
