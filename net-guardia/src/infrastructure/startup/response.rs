@@ -39,9 +39,9 @@ use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
 use crate::interface::response::alert_dispatch::AlertDispatchPort;
-use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory};
+use crate::interface::response::notification::{AlertNotifier, AlertNotifierFactory, TelegramConfigStore};
 use crate::interface::response::soar::SoarControlRepo;
-use crate::interface::system::config_repo::ConfigRepo;
+use crate::interface::system::config_repo::{ConfigRepo, SettingsStore};
 
 pub async fn build_response(
     foundation: &FoundationRuntime,
@@ -115,20 +115,17 @@ pub async fn build_response(
         soar_engine.clone(),
         soar_block_port,
     ));
-    let config_service = Arc::new(
-        ConfigService::new(
-            foundation.database.clone() as Arc<dyn ConfigRepo>,
-            foundation.app_config.clone(),
-        )
-        .with_secret_store(foundation.secret_store_port.clone()),
-    );
-    let notifier_factory: Arc<dyn AlertNotifierFactory> = Arc::new(TelegramAdapterFactory::new(
-        foundation.database.clone() as Arc<dyn ConfigRepo + Send + Sync>,
+    let config_service = Arc::new(ConfigService::new(
+        foundation.database.clone() as Arc<dyn ConfigRepo>,
+        foundation.config_store.clone() as Arc<dyn SettingsStore>,
         foundation.app_config.clone(),
-        Some(foundation.secret_store_port.clone()),
+    ));
+    let notifier_factory: Arc<dyn AlertNotifierFactory> = Arc::new(TelegramAdapterFactory::new(
+        foundation.config_store.clone() as Arc<dyn TelegramConfigStore>,
+        foundation.app_config.clone(),
     ));
     let notification_service = Arc::new(NotificationService::new(
-        foundation.database.clone() as Arc<dyn ConfigRepo + Send + Sync>,
+        foundation.config_store.clone() as Arc<dyn TelegramConfigStore>,
         foundation.app_config.clone(),
         foundation.secret_store_port.clone(),
         notifier_factory,
@@ -162,9 +159,8 @@ pub async fn build_response(
 
 fn build_alert_notifier(foundation: &FoundationRuntime) -> Option<Arc<dyn AlertNotifier>> {
     match TelegramAdapter::new(
-        foundation.database.clone() as Arc<dyn ConfigRepo + Send + Sync>,
+        foundation.config_store.clone() as Arc<dyn TelegramConfigStore>,
         foundation.app_config.clone(),
-        Some(foundation.secret_store_port.clone()),
     ) {
         Ok(adapter) => Some(Arc::new(adapter)),
         Err(e) => {

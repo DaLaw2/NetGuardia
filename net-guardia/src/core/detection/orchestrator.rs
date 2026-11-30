@@ -64,8 +64,7 @@ pub struct DetectionOrchestrator {
     src_ip_counts: LruCache<String, u32>,
     repeat_tracker: LruCache<String, Instant>,
     dedup: LruCache<(String, CanonicalAttackType), DedupEntry>,
-    dedup_window: Duration,
-    repeat_offender_window: Duration,
+    app_config: Arc<ArcSwap<AppConfig>>,
     cleanup_interval_secs: u64,
     fusion_windows: FusionWindowLengths,
 }
@@ -93,8 +92,7 @@ impl DetectionOrchestrator {
             src_ip_counts: LruCache::new(source_count_max_entries),
             repeat_tracker: LruCache::new(repeat_tracker_max_entries),
             dedup: LruCache::new(max_dedup),
-            dedup_window: Duration::from_secs(fusion.dedup_window_secs),
-            repeat_offender_window: Duration::from_secs(fusion.repeat_offender_window_secs),
+            app_config: app_config.clone(),
             cleanup_interval_secs: cfg.detection.cleanup_interval_secs,
             fusion_windows: FusionWindowLengths::default(),
         }
@@ -130,12 +128,13 @@ impl DetectionOrchestrator {
         let key = (event.source_ip.clone(), canonical);
         let now = Instant::now();
 
+        let dedup_window = self.dedup_window();
         if let Some(entry) = self.dedup.get_mut(&key) {
             let since_first = now.saturating_duration_since(entry.first_emitted_at);
 
             let source_window = Duration::from_secs(self.fusion_windows.for_source(event.source));
 
-            if since_first >= self.dedup_window {
+            if since_first >= dedup_window {
                 self.dedup.pop(&key);
             } else if since_first < entry.fusion_window_for(event.source, source_window) {
                 let is_new_source = !entry.has_source(event.source);
@@ -287,9 +286,12 @@ impl DetectionOrchestrator {
         };
 
         let now = Instant::now();
-        let is_repeat = self.repeat_tracker.get(src_ip).is_some_and(|last| {
-            now.checked_duration_since(*last).unwrap_or(Duration::ZERO) < self.repeat_offender_window
-        });
+        let repeat_offender_window =
+            Duration::from_secs(self.app_config.load().detection.fusion.repeat_offender_window_secs);
+        let is_repeat = self
+            .repeat_tracker
+            .get(src_ip)
+            .is_some_and(|last| now.checked_duration_since(*last).unwrap_or(Duration::ZERO) < repeat_offender_window);
         self.repeat_tracker.put(src_ip.clone(), now);
 
         let geoip_country = if let Some(ref svc) = self.geoip {
@@ -319,9 +321,13 @@ impl DetectionOrchestrator {
         }
     }
 
+    fn dedup_window(&self) -> Duration {
+        Duration::from_secs(self.app_config.load().detection.fusion.dedup_window_secs)
+    }
+
     fn cleanup_expired(&mut self) {
         let now = Instant::now();
-        let window = self.dedup_window;
+        let window = self.dedup_window();
         let mut expired: Vec<(String, CanonicalAttackType)> = Vec::new();
         for (key, entry) in self.dedup.iter() {
             if now
@@ -611,5 +617,27 @@ mod tests {
         drop(rx);
 
         assert!(!super::super::send_detection_or_log(&tx, detection_event()));
+    }
+
+    #[test]
+    fn fusion_windows_follow_config_updates() {
+        let app_config = Arc::new(ArcSwap::from_pointee(AppConfig::defaults()));
+        let (_detection_tx, detection_rx) = mpsc::channel(1);
+        let (threat_tx, _) = broadcast::channel(1);
+        let (audit_tx, _) = broadcast::channel(1);
+        let orchestrator = DetectionOrchestrator::new(
+            &app_config,
+            detection_rx,
+            threat_tx,
+            audit_tx,
+            None,
+            Arc::new(FusionMetrics::new()),
+        );
+
+        let mut updated = AppConfig::defaults();
+        updated.detection.fusion.dedup_window_secs = 7;
+        app_config.store(Arc::new(updated));
+
+        assert_eq!(orchestrator.dedup_window(), Duration::from_secs(7));
     }
 }

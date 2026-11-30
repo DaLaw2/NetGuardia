@@ -9,6 +9,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::adapter::ebpf::EbpfServices;
 use crate::adapter::http::session::SessionCookieService;
 use crate::adapter::persistence::Database;
+use crate::adapter::sealed_config_store::SealedConfigStore;
 use crate::adapter::secret_store::SecretStore;
 use crate::core::common::config_service::ConfigService;
 use crate::core::common::enforce_mode_handler::EnforceModeHandler;
@@ -26,6 +27,7 @@ use crate::core::identity::session_service::SessionService;
 use crate::core::identity::user_service::UserService;
 use crate::core::inference::drift_detector::{DriftDetectorHandle, DriftDetectorRunner};
 use crate::core::inference::inference_runtime::InferenceRuntime;
+use crate::core::inference::model_lifecycle::ModelLifecycleService;
 use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_promotion::PromoteGate;
 use crate::core::notification::alert_dispatcher::AlertDeliveryWorker;
@@ -87,16 +89,23 @@ pub struct FoundationRuntime {
     pub log_buffer: Arc<LogBuffer>,
     pub secret_store: Arc<SecretStore>,
     pub secret_store_port: Arc<dyn SecretStorePort>,
+    pub config_store: Arc<SealedConfigStore>,
     pub ebpf_health: Arc<ArcSwap<EbpfHealth>>,
     pub channels: EventChannels,
+    pub control_audit_rx: Option<mpsc::Receiver<AuditEvent>>,
     pub readiness: Arc<ReadinessState>,
     pub setup_service: Arc<SetupService>,
     pub boot_time_query: Arc<dyn BootTimeQuery>,
 }
 
+/// `detection_audit_tx` carries high-volume detection evidence (fusion decisions) and may drop the
+/// oldest events under a burst. `control_audit_tx` carries control-plane audit events from
+/// producers that cannot write the audit log directly; it is a separate bounded queue whose
+/// senders wait for room, so a detection burst can never evict a control-plane row.
 pub struct EventChannels {
     pub threat_tx: broadcast::Sender<ThreatDetectedEvent>,
-    pub audit_tx: broadcast::Sender<AuditEvent>,
+    pub detection_audit_tx: broadcast::Sender<AuditEvent>,
+    pub control_audit_tx: mpsc::Sender<AuditEvent>,
     pub drift_tx: broadcast::Sender<DriftDetectedEvent>,
 }
 
@@ -126,6 +135,7 @@ pub struct DetectionRuntime {
     pub connection_start_rx: Option<mpsc::Receiver<ConnectionStart>>,
     pub promote_gate: Arc<PromoteGate>,
     pub model_promotion_deps: Arc<ModelPromotionDeps>,
+    pub model_lifecycle: Arc<ModelLifecycleService>,
 }
 
 pub struct ResponseRuntime {

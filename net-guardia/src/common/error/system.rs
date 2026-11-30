@@ -11,6 +11,22 @@ traceable! {
         InvalidConfigField { field: String } => tracing::Level::ERROR,
 
         #[no_source]
+        #[error("Configuration update must be a JSON object of sections")]
+        ConfigBodyNotObject => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Unknown configuration section '{section}'")]
+        UnknownConfigSection { section: String } => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Unknown configuration key '{key}' in section '{section}'")]
+        UnknownConfigKey { section: String, key: String } => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Configuration key '{key}' cannot be changed through the configuration API")]
+        ConfigKeyNotWritable { key: String } => tracing::Level::WARN,
+
+        #[no_source]
         #[error("Invalid setup input: {message}")]
         InvalidSetupInput { message: String } => tracing::Level::WARN,
 

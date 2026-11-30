@@ -22,6 +22,7 @@ pub fn initialize() -> Scope {
         .route("/xdp-mode", web::get().to(get_xdp_mode))
         .route("/config", web::get().to(get_config))
         .route("/config", web::put().to(update_config))
+        .route("/config/pending-restart", web::get().to(get_pending_restart))
         .route("/log-level", web::get().to(get_log_level))
         .route("/log-level", web::put().to(set_log_level))
         .route("/shutdown", web::post().to(shutdown))
@@ -63,6 +64,14 @@ async fn get_config(svc: web::Data<ConfigService>) -> impl Responder {
     HttpResponse::Ok().json(svc.get_config().await)
 }
 
+async fn get_pending_restart(svc: web::Data<ConfigService>) -> impl Responder {
+    let keys = svc.pending_restart_keys();
+    HttpResponse::Ok().json(serde_json::json!({
+        "restart_pending": !keys.is_empty(),
+        "keys": keys,
+    }))
+}
+
 async fn get_log_level(logging: web::Data<dyn LogLevelControl>) -> impl Responder {
     HttpResponse::Ok().json(serde_json::json!({
         "level": logging.current_level(),
@@ -91,16 +100,18 @@ fn updated_keys_need_http_restart(updated: &[String]) -> bool {
 }
 
 async fn update_config(
+    auth: AuthClaims,
     body: web::Json<serde_json::Value>,
     svc: web::Data<ConfigService>,
     handle: web::Data<dyn SystemCommandPort>,
 ) -> impl Responder {
-    match svc.update_config(&body).await {
-        Ok(updated) => {
-            if updated_keys_need_http_restart(&updated) {
+    match svc.update_config(&body, &auth.username).await {
+        Ok(update) => {
+            if updated_keys_need_http_restart(&update.restart_required) {
                 let triggered = handle.trigger_restart();
                 HttpResponse::Ok().json(serde_json::json!({
-                    "updated": updated,
+                    "updated": update.updated,
+                    "restart_required": update.restart_required,
                     "message": if triggered {
                         "Settings updated. Server restarting to apply HTTP config changes."
                     } else {
@@ -109,9 +120,17 @@ async fn update_config(
                     "restarting": triggered,
                 }))
             } else {
+                let message = if update.updated.is_empty() {
+                    "No changes"
+                } else if update.restart_required.is_empty() {
+                    "Settings updated"
+                } else {
+                    "Settings saved. Restart required to apply some changes."
+                };
                 HttpResponse::Ok().json(serde_json::json!({
-                    "updated": updated,
-                    "message": if updated.is_empty() { "No changes" } else { "Settings updated" },
+                    "updated": update.updated,
+                    "restart_required": update.restart_required,
+                    "message": message,
                 }))
             }
         }

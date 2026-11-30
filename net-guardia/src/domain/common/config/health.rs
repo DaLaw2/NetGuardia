@@ -3,7 +3,7 @@ use macros::config_settings;
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
-#[config_settings(section = "health")]
+#[config_settings(section = "observability")]
 #[derive(Debug, Clone)]
 pub struct HealthConfig {
     #[setting(key = "health_cpu_issue_percent", default = "90.0")]
@@ -22,9 +22,9 @@ pub struct HealthConfig {
     pub temp_issue_celsius: f32,
     #[setting(key = "health_temp_warn_celsius", default = "70.0")]
     pub temp_warn_celsius: f32,
-    #[setting(key = "health_monitoring_interval_secs", default = "5")]
+    #[setting(key = "health_monitoring_interval_secs", default = "5", restart = true)]
     pub monitoring_interval_secs: u64,
-    #[setting(key = "health_broadcast_channel_capacity", default = "100")]
+    #[setting(key = "health_broadcast_channel_capacity", default = "100", restart = true)]
     pub broadcast_channel_capacity: usize,
 }
 

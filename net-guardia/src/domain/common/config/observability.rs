@@ -6,11 +6,11 @@ use crate::domain::common::config::require_config_field;
 #[config_settings(section = "observability")]
 #[derive(Debug, Clone)]
 pub struct ObservabilityConfig {
-    #[setting(key = "log_level", default = "info", default_debug = "debug")]
+    #[setting(key = "log_level", default = "info", default_debug = "debug", restart = true)]
     pub log_level: String,
-    #[setting(key = "log_buffer_capacity", default = "5000")]
+    #[setting(key = "log_buffer_capacity", default = "5000", restart = true)]
     pub log_buffer_capacity: usize,
-    #[setting(key = "log_buffer_max_message_bytes", default = "8192")]
+    #[setting(key = "log_buffer_max_message_bytes", default = "8192", restart = true)]
     pub log_buffer_max_message_bytes: usize,
     #[setting(key = "log_max_download_size", default = "52428800")]
     pub log_max_download_size: u64,
@@ -24,7 +24,7 @@ pub struct ObservabilityConfig {
     pub fusion_explain_response_cap: usize,
     #[setting(key = "default_event_channel_capacity", default = "256")]
     pub default_event_channel_capacity: usize,
-    #[setting(key = "drop_channel_capacity", default = "100")]
+    #[setting(key = "drop_channel_capacity", default = "100", restart = true)]
     pub drop_channel_capacity: usize,
 }
 

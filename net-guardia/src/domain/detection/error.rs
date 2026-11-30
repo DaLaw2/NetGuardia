@@ -51,5 +51,11 @@ traceable! {
 
         #[error("Model watcher failed: {err}")]
         ModelWatcherFailed => tracing::Level::ERROR,
+
+        #[error("Model reload task failed: {err}")]
+        ModelReloadTaskFailed => tracing::Level::ERROR,
+
+        #[error("Required {action} audit write failed: {err}")]
+        LifecycleAuditFailed { action: String } => tracing::Level::ERROR,
     }
 }

@@ -45,6 +45,7 @@ struct SettingField {
     default_debug: Option<String>,
     section: Option<String>,
     api: bool,
+    restart: bool,
 }
 
 struct FlattenField {
@@ -60,6 +61,7 @@ struct MappedSetting {
     sub_field: String,
     section: Option<String>,
     api: bool,
+    restart: bool,
 }
 
 struct MappedParent {
@@ -85,6 +87,7 @@ fn parse_struct_mapped_settings(
         let mut path = None;
         let mut section = None;
         let mut api = true;
+        let mut restart = false;
 
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("key") {
@@ -105,6 +108,9 @@ fn parse_struct_mapped_settings(
             } else if meta.path.is_ident("api") {
                 let val: LitBool = meta.value()?.parse()?;
                 api = val.value();
+            } else if meta.path.is_ident("restart") {
+                let val: LitBool = meta.value()?.parse()?;
+                restart = val.value();
             }
             Ok(())
         })?;
@@ -121,6 +127,7 @@ fn parse_struct_mapped_settings(
                 sub_field: sub_field.to_string(),
                 section: section.or_else(|| default_section.clone()),
                 api,
+                restart,
             });
         } else {
             retained.push(attr);
@@ -142,6 +149,7 @@ fn parse_field(field: &mut syn::Field, default_section: &Option<String>) -> Resu
     let mut default_debug = None;
     let mut section = None;
     let mut api = true;
+    let mut restart = false;
 
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("flatten") {
@@ -161,6 +169,9 @@ fn parse_field(field: &mut syn::Field, default_section: &Option<String>) -> Resu
         } else if meta.path.is_ident("api") {
             let val: LitBool = meta.value()?.parse()?;
             api = val.value();
+        } else if meta.path.is_ident("restart") {
+            let val: LitBool = meta.value()?.parse()?;
+            restart = val.value();
         }
         Ok(())
     })?;
@@ -186,6 +197,7 @@ fn parse_field(field: &mut syn::Field, default_section: &Option<String>) -> Resu
         default_debug,
         section: section.or_else(|| default_section.clone()),
         api,
+        restart,
     })))
 }
 
@@ -474,6 +486,76 @@ fn gen_api_values(fields: &[ConfigField]) -> TokenStream2 {
     }
 }
 
+fn gen_setting_values(fields: &[ConfigField]) -> TokenStream2 {
+    let entries: Vec<_> = fields
+        .iter()
+        .flat_map(|f| match f {
+            ConfigField::Setting(s) => {
+                let key = &s.key;
+                let ident = &s.ident;
+                let value = value_to_string_expr(&s.ty, quote! { self.#ident });
+                vec![quote! { values.push((#key, #value)); }]
+            }
+            ConfigField::Flatten(f) => {
+                let ident = &f.ident;
+                vec![quote! { values.extend(self.#ident.setting_values()); }]
+            }
+            ConfigField::MappedParent(mp) => mp
+                .settings
+                .iter()
+                .map(|s| {
+                    let key = &s.key;
+                    let parent = &mp.ident;
+                    let sub = format_ident!("{}", s.sub_field);
+                    quote! { values.push((#key, self.#parent.#sub.to_string())); }
+                })
+                .collect(),
+        })
+        .collect();
+
+    quote! {
+        pub fn setting_values(&self) -> Vec<(&'static str, String)> {
+            let mut values = Vec::new();
+            #(#entries)*
+            values
+        }
+    }
+}
+
+fn gen_restart_required_keys(fields: &[ConfigField]) -> TokenStream2 {
+    let entries: Vec<_> = fields
+        .iter()
+        .flat_map(|f| match f {
+            ConfigField::Setting(s) if s.restart => {
+                let key = &s.key;
+                vec![quote! { keys.push(#key); }]
+            }
+            ConfigField::Flatten(f) => {
+                let ty = &f.ty;
+                vec![quote! { keys.extend(#ty::restart_required_keys()); }]
+            }
+            ConfigField::MappedParent(mp) => mp
+                .settings
+                .iter()
+                .filter(|s| s.restart)
+                .map(|s| {
+                    let key = &s.key;
+                    quote! { keys.push(#key); }
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+
+    quote! {
+        pub fn restart_required_keys() -> Vec<&'static str> {
+            let mut keys = Vec::new();
+            #(#entries)*
+            keys
+        }
+    }
+}
+
 pub fn config_settings_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     let struct_attr = syn::parse_macro_input!(attr as StructAttr);
     let mut input = syn::parse_macro_input!(item as ItemStruct);
@@ -524,6 +606,8 @@ pub fn config_settings_impl(attr: TokenStream, item: TokenStream) -> TokenStream
     let struct_name = &input.ident;
     let keys_consts = gen_keys_consts(&config_fields);
     let api_values = gen_api_values(&config_fields);
+    let setting_values = gen_setting_values(&config_fields);
+    let restart_required_keys = gen_restart_required_keys(&config_fields);
 
     let default_fields: Vec<_> = match config_fields
         .iter()
@@ -562,6 +646,8 @@ pub fn config_settings_impl(attr: TokenStream, item: TokenStream) -> TokenStream
         impl #struct_name {
             #keys_consts
             #api_values
+            #setting_values
+            #restart_required_keys
 
             pub fn defaults() -> Self {
                 Self {

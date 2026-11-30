@@ -224,7 +224,6 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
     let suricata_manager = runtime.observability.suricata_manager.clone();
 
     let threat_tx = runtime.foundation.channels.threat_tx.clone();
-    let audit_tx = runtime.foundation.channels.audit_tx.clone();
 
     let setup_complete = params.setup_complete;
     let ready = params.ready;
@@ -239,6 +238,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
     let boot_time_query = runtime.foundation.boot_time_query.clone();
     let promote_gate = runtime.detection.promote_gate.clone();
     let model_promotion_deps = runtime.detection.model_promotion_deps.clone();
+    let model_lifecycle = runtime.detection.model_lifecycle.clone();
 
     let port = app_config.load().http_server.port;
 
@@ -266,6 +266,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
             .app_data(web::Data::from(flow_statistics.clone()))
             .app_data(web::Data::from(promote_gate.clone()))
             .app_data(web::Data::from(model_promotion_deps.clone()))
+            .app_data(web::Data::from(model_lifecycle.clone()))
             .app_data(web::Data::from(session_service.clone()))
             .app_data(web::Data::from(session_cookie_service.clone()))
             .app_data(web::Data::from(auth_service.clone()))
@@ -292,8 +293,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, HttpError> {
             .app_data(web::Data::from(readiness.clone()))
             .app_data(web::Data::new(force_https.clone()))
             .app_data(web::Data::from(shutdown_handle.clone() as Arc<dyn SystemCommandPort>))
-            .app_data(web::Data::new(threat_tx.clone()))
-            .app_data(web::Data::new(audit_tx.clone()));
+            .app_data(web::Data::new(threat_tx.clone()));
         app.wrap(SetupGuard)
             .configure(api_routes::configure_authenticated_api)
             .service(routes::initialize())

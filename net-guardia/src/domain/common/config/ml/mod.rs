@@ -34,7 +34,7 @@ pub struct MlConfig {
     pub flow_trace: FlowTraceConfig,
     #[setting(flatten)]
     pub model_upload: ModelUploadConfig,
-    #[setting(section = "ml", key = "ml_alert_channel_capacity", default = "1024")]
+    #[setting(section = "ml", key = "ml_alert_channel_capacity", default = "1024", restart = true)]
     pub alert_channel_capacity: usize,
 }
 

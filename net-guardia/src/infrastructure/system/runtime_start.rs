@@ -15,7 +15,6 @@ use tokio::sync::oneshot;
 use tokio::time::interval;
 
 use crate::adapter::model_change_source::NotifyModelChangeSource;
-use crate::adapter::model_loading::config_loader::FsModelConfigLoader;
 use crate::adapter::suricata_monitor::SuricataMonitor;
 use crate::common::error::system::SystemError;
 use crate::common::log::reporting::ReportingLog;
@@ -170,9 +169,7 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
         fusion_metrics,
         ml_detection_rx,
         ml_flow_observation_rx,
-        ml_inference,
-        model_runtime_loader,
-        model_artifact_resolver,
+        model_lifecycle,
         inference_features,
         attack_types,
         model_status,
@@ -181,14 +178,12 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
         (
             runtime.foundation.app_config.clone(),
             runtime.foundation.channels.threat_tx.clone(),
-            runtime.foundation.channels.audit_tx.clone(),
+            runtime.foundation.channels.detection_audit_tx.clone(),
             runtime.response.geoip.clone(),
             runtime.detection.inference_runtime.fusion_metrics.clone(),
             runtime.detection.inference_runtime.ml_alert.subscribe_to_alerts(),
             runtime.detection.inference_runtime.ml_alert.subscribe_to_alerts(),
-            runtime.detection.inference_runtime.ml_inference.clone(),
-            runtime.detection.inference_runtime.model_runtime_loader.clone(),
-            runtime.detection.inference_runtime.model_artifact_resolver.clone(),
+            runtime.detection.model_lifecycle.clone(),
             runtime
                 .detection
                 .inference_runtime
@@ -245,12 +240,9 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
     log!(MLLog::ConfigLoaded(inference_features, attack_types,));
 
     let model_watcher = ModelWatcher::new(
-        ml_inference,
+        model_lifecycle,
         app_config,
-        model_runtime_loader,
-        model_artifact_resolver,
         Arc::new(NotifyModelChangeSource::new(PathBuf::from(MODELS_DIR))),
-        Arc::new(FsModelConfigLoader),
     );
     system.lifecycle.spawn("model_watcher", async move {
         if let Err(e) = model_watcher.run().await {
@@ -267,7 +259,8 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
 pub async fn start_observability(system: &mut System) -> Result<(), SystemError> {
     let health;
     let database;
-    let audit_rx;
+    let detection_audit_rx;
+    let control_audit_rx;
     let drift_rx;
     let drift_detector;
     let drift_tx;
@@ -278,7 +271,8 @@ pub async fn start_observability(system: &mut System) -> Result<(), SystemError>
         monitoring_interval_secs = runtime.foundation.app_config.load().health.monitoring_interval_secs;
         health = runtime.observability.health.clone();
         database = runtime.foundation.database.clone();
-        audit_rx = runtime.foundation.channels.audit_tx.subscribe();
+        detection_audit_rx = runtime.foundation.channels.detection_audit_tx.subscribe();
+        control_audit_rx = runtime.foundation.control_audit_rx.take();
         drift_rx = runtime.foundation.channels.drift_tx.subscribe();
         drift_detector = runtime.detection.drift_detector.clone();
         drift_tx = runtime.foundation.channels.drift_tx.clone();
@@ -291,7 +285,9 @@ pub async fn start_observability(system: &mut System) -> Result<(), SystemError>
         .graceful("system_health", health_shutdown, health_handle);
 
     let audit_logger = Arc::new(AuditLogger::new(database.clone() as Arc<dyn AuditRepo>));
-    system.lifecycle.register_all(audit_logger.start(audit_rx, drift_rx));
+    system
+        .lifecycle
+        .register_all(audit_logger.start(detection_audit_rx, control_audit_rx, drift_rx));
 
     let health_query: Arc<dyn HealthQuery> = health;
     let stats_aggregator = StatsAggregator::new(

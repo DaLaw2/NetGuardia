@@ -24,26 +24,14 @@ struct BotnetKey {
     dst_port: u16,
 }
 
+#[derive(Default)]
 pub struct BotnetDetector {
     state: DashMap<BotnetKey, TimedSourceSet>,
-    window: Duration,
-    window_secs: u64,
-    threshold: usize,
-    max_tracked: usize,
 }
 
 impl BotnetDetector {
-    pub fn new(params: &CorrelationDetectorParams, max_tracked: usize) -> Self {
-        Self {
-            state: DashMap::new(),
-            window: Duration::from_secs(params.window_secs),
-            window_secs: params.window_secs,
-            threshold: params.threshold,
-            max_tracked,
-        }
-    }
-
-    pub fn process(&self, alert: &FlowObservation) -> Option<DetectionEvent> {
+    pub fn process(&self, alert: &FlowObservation, params: &CorrelationDetectorParams) -> Option<DetectionEvent> {
+        let window = Duration::from_secs(params.window_secs);
         let key = botnet_key(alert);
         let now = Instant::now();
 
@@ -56,16 +44,16 @@ impl BotnetDetector {
 
             let set = entry.value_mut();
 
-            if now.duration_since(set.window_start) >= self.window {
+            if now.duration_since(set.window_start) >= window {
                 set.sources.clear();
                 set.window_start = now;
             }
 
             set.sources.insert(alert.src_ip.clone());
 
-            if set.sources.len() >= self.threshold {
+            if set.sources.len() >= params.threshold {
                 if let Some(last) = set.last_alerted
-                    && now.duration_since(last) < self.window
+                    && now.duration_since(last) < window
                 {
                     set.sources.clear();
                     set.window_start = now;
@@ -82,7 +70,7 @@ impl BotnetDetector {
             log!(DetectionLog::BotnetDetected(
                 format!("{}:{}", alert.dst_ip, alert.dst_port),
                 unique_sources,
-                self.window_secs,
+                params.window_secs,
             ));
 
             let attacker_ip = alert.src_ip.clone();
@@ -113,8 +101,9 @@ impl BotnetDetector {
         None
     }
 
-    pub fn cleanup(&self) -> usize {
-        capped_cleanup(&self.state, self.window, self.max_tracked, |s| s.window_start)
+    pub fn cleanup(&self, params: &CorrelationDetectorParams, max_tracked: usize) -> usize {
+        let window = Duration::from_secs(params.window_secs);
+        capped_cleanup(&self.state, window, max_tracked, |s| s.window_start)
     }
 }
 
@@ -128,8 +117,6 @@ fn botnet_key(alert: &FlowObservation) -> BotnetKey {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
-
     use super::*;
 
     fn make_alert(src_ip: &str, dst_ip: &str) -> FlowObservation {
@@ -156,15 +143,19 @@ mod tests {
 
     #[test]
     fn botnet_threshold_triggers_alert() {
-        let detector = BotnetDetector::new(&test_params(), 10_000);
+        let detector = BotnetDetector::default();
+        let params = test_params();
 
         for i in 0..9 {
             let alert = make_alert(&format!("10.0.0.{i}"), "192.168.1.1");
-            assert!(detector.process(&alert).is_none(), "Should not alert below threshold");
+            assert!(
+                detector.process(&alert, &params).is_none(),
+                "Should not alert below threshold"
+            );
         }
 
         let alert = make_alert("10.0.0.9", "192.168.1.1");
-        let event = detector.process(&alert).expect("Should alert at threshold");
+        let event = detector.process(&alert, &params).expect("Should alert at threshold");
         assert_eq!(event.source, DetectionSource::Correlation);
         assert_eq!(event.source_ip, "10.0.0.9");
         assert_eq!(event.dest_ip, "192.168.1.1");
@@ -172,32 +163,30 @@ mod tests {
 
     #[test]
     fn botnet_threshold_is_scoped_to_destination_port() {
-        let detector = BotnetDetector::new(
-            &CorrelationDetectorParams {
-                window_secs: 300,
-                threshold: 3,
-            },
-            10_000,
-        );
+        let detector = BotnetDetector::default();
+        let params = CorrelationDetectorParams {
+            window_secs: 300,
+            threshold: 3,
+        };
 
         assert!(
             detector
-                .process(&make_alert_to_port("10.0.0.1", "192.168.1.1", 80))
+                .process(&make_alert_to_port("10.0.0.1", "192.168.1.1", 80), &params)
                 .is_none()
         );
         assert!(
             detector
-                .process(&make_alert_to_port("10.0.0.2", "192.168.1.1", 80))
+                .process(&make_alert_to_port("10.0.0.2", "192.168.1.1", 80), &params)
                 .is_none()
         );
         assert!(
             detector
-                .process(&make_alert_to_port("10.0.0.3", "192.168.1.1", 443))
+                .process(&make_alert_to_port("10.0.0.3", "192.168.1.1", 443), &params)
                 .is_none()
         );
 
         let event = detector
-            .process(&make_alert_to_port("10.0.0.4", "192.168.1.1", 80))
+            .process(&make_alert_to_port("10.0.0.4", "192.168.1.1", 80), &params)
             .expect("third source on the same destination port should alert");
 
         assert_eq!(event.source_ip, "10.0.0.4");
@@ -206,21 +195,42 @@ mod tests {
 
     #[test]
     fn cleanup_removes_expired() {
-        let detector = BotnetDetector {
-            state: DashMap::new(),
-            window: Duration::from_millis(10),
+        let detector = BotnetDetector::default();
+        let params = CorrelationDetectorParams {
             window_secs: 0,
             threshold: 10,
-            max_tracked: 10_000,
         };
 
         let alert = make_alert("10.0.0.1", "192.168.1.1");
-        detector.process(&alert);
+        detector.process(&alert, &params);
         assert_eq!(detector.state.len(), 1);
 
-        thread::sleep(Duration::from_millis(20));
-        let removed = detector.cleanup();
+        let removed = detector.cleanup(&params, 10_000);
         assert_eq!(removed, 1);
         assert_eq!(detector.state.len(), 0);
+    }
+
+    #[test]
+    fn threshold_is_read_from_the_params_of_each_call() {
+        let detector = BotnetDetector::default();
+        let strict = CorrelationDetectorParams {
+            window_secs: 300,
+            threshold: 10,
+        };
+        let relaxed = CorrelationDetectorParams {
+            window_secs: 300,
+            threshold: 2,
+        };
+
+        assert!(
+            detector
+                .process(&make_alert("10.0.0.1", "192.168.1.1"), &strict)
+                .is_none()
+        );
+        assert!(
+            detector
+                .process(&make_alert("10.0.0.2", "192.168.1.1"), &relaxed)
+                .is_some()
+        );
     }
 }

@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use tokio::time::interval;
 
 use crate::domain::common::config::AppConfig;
+use crate::domain::common::config::detection::BeaconingConfig;
 use crate::domain::common::event::{DetectionEvent, DetectionSource};
 use crate::domain::detection::attack_type::CanonicalAttackType;
 use crate::domain::detection::connection_start::ConnectionStart;
@@ -18,9 +19,9 @@ use crate::domain::detection::log::DetectionLog;
 /// and does not mistake per-tick ML re-alerts of one long flow for periodicity.
 pub struct BeaconingDetector {
     state: BeaconingState,
+    app_config: Arc<ArcSwap<AppConfig>>,
     connection_rx: mpsc::Receiver<ConnectionStart>,
     detection_tx: mpsc::Sender<DetectionEvent>,
-    analysis_interval_secs: u64,
 }
 
 impl BeaconingDetector {
@@ -29,39 +30,37 @@ impl BeaconingDetector {
         connection_rx: mpsc::Receiver<ConnectionStart>,
         detection_tx: mpsc::Sender<DetectionEvent>,
     ) -> Self {
-        let cfg = app_config.load();
-        let beaconing = &cfg.detection.beaconing;
         Self {
-            state: BeaconingState::new(
-                beaconing.min_observations,
-                beaconing.cv_threshold,
-                beaconing.max_cache_entries,
-                beaconing.max_timestamps_per_flow,
-                beaconing.expiry_secs,
-                beaconing.alert_cooldown_secs,
-            ),
+            state: BeaconingState::default(),
+            app_config: app_config.clone(),
             connection_rx,
             detection_tx,
-            analysis_interval_secs: beaconing.analysis_interval_secs,
         }
     }
 
+    /// Detection parameters are read from the current configuration on every connection and
+    /// analysis tick, so changes apply without a restart; only the tick period is fixed at start.
     pub async fn run(mut self) {
         log!(DetectionLog::BeaconingDetectorStarted);
-        let mut analysis_interval = interval(Duration::from_secs(self.analysis_interval_secs));
+        let analysis_interval_secs = self.app_config.load().detection.beaconing.analysis_interval_secs;
+        let mut analysis_interval = interval(Duration::from_secs(analysis_interval_secs));
         loop {
             tokio::select! {
                 connection = self.connection_rx.recv() => {
                     match connection {
-                        Some(connection) => self.state.record_connection(&connection),
+                        Some(connection) => {
+                            let cfg = self.app_config.load();
+                            self.state.record_connection(&connection, &cfg.detection.beaconing);
+                        }
                         None => break,
                     }
                 }
                 _ = analysis_interval.tick() => {
-                    for event in self.state.analyze() {
+                    let cfg = self.app_config.load();
+                    for event in self.state.analyze(&cfg.detection.beaconing) {
                         super::send_detection_or_log(&self.detection_tx, event);
                     }
-                    self.state.cleanup();
+                    self.state.cleanup(&cfg.detection.beaconing);
                 }
             }
         }
@@ -83,37 +82,13 @@ struct CachedFlow {
     last_alerted: Option<Instant>,
 }
 
+#[derive(Default)]
 pub struct BeaconingState {
     flow_cache: DashMap<BeaconingKey, CachedFlow>,
-    min_observations: usize,
-    cv_threshold: f64,
-    max_cache_entries: usize,
-    max_timestamps_per_flow: usize,
-    expiry_secs: u64,
-    alert_cooldown_secs: u64,
 }
 
 impl BeaconingState {
-    pub fn new(
-        min_observations: usize,
-        cv_threshold: f64,
-        max_cache_entries: usize,
-        max_timestamps_per_flow: usize,
-        expiry_secs: u64,
-        alert_cooldown_secs: u64,
-    ) -> Self {
-        Self {
-            flow_cache: DashMap::new(),
-            min_observations,
-            cv_threshold,
-            max_cache_entries,
-            max_timestamps_per_flow,
-            expiry_secs,
-            alert_cooldown_secs,
-        }
-    }
-
-    pub fn record_connection(&self, connection: &ConnectionStart) {
+    pub fn record_connection(&self, connection: &ConnectionStart, params: &BeaconingConfig) {
         let flow_key = &connection.flow_key;
         let key = BeaconingKey {
             src_ip: flow_key.src_ip_string(),
@@ -133,20 +108,20 @@ impl BeaconingState {
         entry.start_times_us.insert(position, connection.start_time_us);
         entry.last_seen = now;
 
-        if entry.start_times_us.len() > self.max_timestamps_per_flow {
-            let excess = entry.start_times_us.len() - self.max_timestamps_per_flow;
+        if entry.start_times_us.len() > params.max_timestamps_per_flow {
+            let excess = entry.start_times_us.len() - params.max_timestamps_per_flow;
             entry.start_times_us.drain(..excess);
         }
     }
 
-    pub fn analyze(&self) -> Vec<DetectionEvent> {
+    pub fn analyze(&self, params: &BeaconingConfig) -> Vec<DetectionEvent> {
         let now = Instant::now();
-        let cooldown = Duration::from_secs(self.alert_cooldown_secs);
+        let cooldown = Duration::from_secs(params.alert_cooldown_secs);
 
         let mut candidates: Vec<(BeaconingKey, f64, usize)> = Vec::new();
         for entry in self.flow_cache.iter() {
             let flow = entry.value();
-            if flow.start_times_us.len() < self.min_observations {
+            if flow.start_times_us.len() < params.min_observations {
                 continue;
             }
             if let Some(last) = flow.last_alerted
@@ -155,7 +130,7 @@ impl BeaconingState {
                 continue;
             }
             let cv = compute_cv(&flow.start_times_us);
-            if cv < self.cv_threshold {
+            if cv < params.cv_threshold {
                 candidates.push((entry.key().clone(), cv, flow.start_times_us.len()));
             }
         }
@@ -173,7 +148,7 @@ impl BeaconingState {
             events.push(DetectionEvent {
                 source: DetectionSource::Beaconing,
                 attack_type: CanonicalAttackType::C2Beacon.as_str().to_string(),
-                confidence: (1.0 - cv / self.cv_threshold) as f32 * 0.5 + 0.5,
+                confidence: (1.0 - cv / params.cv_threshold) as f32 * 0.5 + 0.5,
                 source_ip: key.src_ip.clone(),
                 dest_ip: key.dst_ip.clone(),
                 protocol: key.protocol,
@@ -192,15 +167,15 @@ impl BeaconingState {
         events
     }
 
-    pub fn cleanup(&self) {
+    pub fn cleanup(&self, params: &BeaconingConfig) {
         let now = Instant::now();
-        let expiry = Duration::from_secs(self.expiry_secs);
+        let expiry = Duration::from_secs(params.expiry_secs);
 
         self.flow_cache
             .retain(|_, flow| now.duration_since(flow.last_seen) < expiry);
 
-        if self.flow_cache.len() > self.max_cache_entries {
-            let excess = self.flow_cache.len() - self.max_cache_entries;
+        if self.flow_cache.len() > params.max_cache_entries {
+            let excess = self.flow_cache.len() - params.max_cache_entries;
             let keys_to_remove: Vec<BeaconingKey> =
                 self.flow_cache.iter().take(excess).map(|e| e.key().clone()).collect();
             for key in keys_to_remove {
@@ -242,6 +217,7 @@ mod tests {
     use std::time::Instant;
 
     use crate::core::detection::beaconing::{BeaconingState, CachedFlow, compute_cv};
+    use crate::domain::common::config::detection::BeaconingConfig;
     use crate::domain::common::event::DetectionSource;
     use crate::domain::data_plane::ip_version::IpVersion;
     use crate::domain::detection::attack_type::CanonicalAttackType;
@@ -249,6 +225,14 @@ mod tests {
     use crate::domain::detection::ml_detection::FlowKey;
 
     const SEC_US: u64 = 1_000_000;
+
+    fn beaconing_params(min_observations: usize, max_timestamps_per_flow: usize) -> BeaconingConfig {
+        let mut params = BeaconingConfig::defaults();
+        params.min_observations = min_observations;
+        params.cv_threshold = 0.3;
+        params.max_timestamps_per_flow = max_timestamps_per_flow;
+        params
+    }
 
     fn test_key(protocol: u8, dst_port: u16) -> super::BeaconingKey {
         super::BeaconingKey {
@@ -317,11 +301,12 @@ mod tests {
 
     #[test]
     fn beaconing_state_detects_periodic_flows() {
-        let state = BeaconingState::new(5, 0.3, 50_000, 100, 3600, 120);
+        let state = BeaconingState::default();
+        let params = beaconing_params(5, 100);
         state
             .flow_cache
             .insert(test_key(6, 443), cached((0..10).map(|i| i * 60 * SEC_US).collect()));
-        let events = state.analyze();
+        let events = state.analyze(&params);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].source, DetectionSource::Beaconing);
         assert_eq!(events[0].attack_type, CanonicalAttackType::C2Beacon.as_str());
@@ -330,12 +315,13 @@ mod tests {
 
     #[test]
     fn periodic_new_connections_are_detected_from_their_start_times() {
-        let state = BeaconingState::new(5, 0.3, 50_000, 100, 3600, 120);
+        let state = BeaconingState::default();
+        let params = beaconing_params(5, 100);
         for i in 0..6u64 {
-            state.record_connection(&connection(40_000 + i as u16, i * 30 * SEC_US));
+            state.record_connection(&connection(40_000 + i as u16, i * 30 * SEC_US), &params);
         }
 
-        let events = state.analyze();
+        let events = state.analyze(&params);
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].source_ip, "10.0.0.1");
@@ -344,9 +330,10 @@ mod tests {
 
     #[test]
     fn out_of_order_connections_are_kept_sorted() {
-        let state = BeaconingState::new(1, 0.3, 50_000, 100, 3600, 120);
+        let state = BeaconingState::default();
+        let params = beaconing_params(1, 100);
         for start in [3, 1, 2] {
-            state.record_connection(&connection(40_000, start * SEC_US));
+            state.record_connection(&connection(40_000, start * SEC_US), &params);
         }
 
         let flow = state.flow_cache.get(&test_key(6, 443)).expect("tracked");
@@ -355,9 +342,10 @@ mod tests {
 
     #[test]
     fn record_connection_respects_configured_timestamp_cap() {
-        let state = BeaconingState::new(1, 0.3, 50_000, 3, 3600, 120);
+        let state = BeaconingState::default();
+        let params = beaconing_params(1, 3);
         for i in 0..5u64 {
-            state.record_connection(&connection(40_000, i * SEC_US));
+            state.record_connection(&connection(40_000, i * SEC_US), &params);
         }
 
         assert_eq!(
@@ -373,17 +361,29 @@ mod tests {
 
     #[test]
     fn beaconing_state_keeps_protocols_separate_and_emits_observed_protocol() {
-        let state = BeaconingState::new(3, 0.3, 50_000, 100, 3600, 120);
+        let state = BeaconingState::default();
+        let params = beaconing_params(3, 100);
         state
             .flow_cache
             .insert(test_key(17, 53), cached((0..3).map(|i| i * 60 * SEC_US).collect()));
         state.flow_cache.insert(test_key(6, 53), cached(vec![0]));
 
-        let events = state.analyze();
+        let events = state.analyze(&params);
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].protocol, 17);
         assert_eq!(events[0].source_ip, "10.0.0.1");
         assert_eq!(events[0].dest_ip, "1.2.3.4");
+    }
+
+    #[test]
+    fn parameters_are_applied_per_call_rather_than_captured() {
+        let state = BeaconingState::default();
+        state
+            .flow_cache
+            .insert(test_key(6, 443), cached((0..4).map(|i| i * 60 * SEC_US).collect()));
+
+        assert!(state.analyze(&beaconing_params(5, 100)).is_empty());
+        assert_eq!(state.analyze(&beaconing_params(4, 100)).len(), 1);
     }
 }

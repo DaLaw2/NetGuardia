@@ -6,23 +6,58 @@ use crate::domain::common::config::require_config_field;
 #[config_settings]
 #[derive(Debug, Clone)]
 pub struct InferenceConfig {
-    #[setting(section = "inference", key = "max_concurrent_flows", default = "10000")]
+    #[setting(
+        section = "inference",
+        key = "max_concurrent_flows",
+        default = "10000",
+        restart = true
+    )]
     pub max_concurrent_flows: usize,
-    #[setting(section = "inference", key = "min_packets_for_inference", default = "5")]
+    #[setting(
+        section = "inference",
+        key = "min_packets_for_inference",
+        default = "5",
+        restart = true
+    )]
     pub min_packets_for_inference: usize,
-    #[setting(section = "ml", key = "ml_min_packets_floor", default = "5")]
+    #[setting(section = "inference", key = "ml_min_packets_floor", default = "5", restart = true)]
     pub min_packets_floor: usize,
-    #[setting(section = "inference", key = "inference_interval_secs", default = "5")]
+    #[setting(
+        section = "inference",
+        key = "inference_interval_secs",
+        default = "5",
+        restart = true
+    )]
     pub inference_interval_secs: u64,
-    #[setting(section = "inference", key = "aggregator_window_secs", default = "30")]
+    #[setting(
+        section = "inference",
+        key = "aggregator_window_secs",
+        default = "30",
+        restart = true
+    )]
     pub aggregator_window_secs: u64,
-    #[setting(section = "inference", key = "inference_batch_size", default = "200")]
+    #[setting(section = "inference", key = "inference_batch_size", default = "200", restart = true)]
     pub inference_batch_size: usize,
-    #[setting(section = "ml", key = "ml_confirmation_window_fraction", default = "2")]
+    #[setting(
+        section = "ml",
+        key = "ml_confirmation_window_fraction",
+        default = "2",
+        restart = true
+    )]
     pub confirmation_window_fraction: u64,
-    #[setting(section = "inference", key = "traffic_logging_mode", default = "false")]
+    #[setting(
+        section = "inference",
+        key = "traffic_logging_mode",
+        default = "false",
+        restart = true
+    )]
     pub traffic_logging_mode: bool,
-    #[setting(section = "inference", key = "traffic_log_csv_path", default = "traffic_log.csv")]
+    #[setting(
+        section = "inference",
+        key = "traffic_log_csv_path",
+        default = "traffic_log.csv",
+        restart = true
+    )]
     pub traffic_log_csv_path: String,
     #[setting(section = "ml", key = "ml_onnx_load_timeout_secs", default = "5")]
     pub onnx_load_timeout_secs: u64,

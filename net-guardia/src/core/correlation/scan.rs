@@ -18,26 +18,14 @@ struct TimedPortSet {
     last_alerted: Option<Instant>,
 }
 
+#[derive(Default)]
 pub struct ScanDetector {
     state: DashMap<String, TimedPortSet>,
-    window: Duration,
-    window_secs: u64,
-    threshold: usize,
-    max_tracked: usize,
 }
 
 impl ScanDetector {
-    pub fn new(params: &CorrelationDetectorParams, max_tracked: usize) -> Self {
-        Self {
-            state: DashMap::new(),
-            window: Duration::from_secs(params.window_secs),
-            window_secs: params.window_secs,
-            threshold: params.threshold,
-            max_tracked,
-        }
-    }
-
-    pub fn process(&self, alert: &FlowObservation) -> Option<DetectionEvent> {
+    pub fn process(&self, alert: &FlowObservation, params: &CorrelationDetectorParams) -> Option<DetectionEvent> {
+        let window = Duration::from_secs(params.window_secs);
         let key = alert.src_ip.clone();
         let now = Instant::now();
 
@@ -51,7 +39,7 @@ impl ScanDetector {
 
             let set = entry.value_mut();
 
-            if now.duration_since(set.window_start) >= self.window {
+            if now.duration_since(set.window_start) >= window {
                 set.ports.clear();
                 set.window_start = now;
             }
@@ -59,9 +47,9 @@ impl ScanDetector {
             set.ports.insert(alert.dst_port);
             set.last_dst_ip = alert.dst_ip.clone();
 
-            if set.ports.len() >= self.threshold {
+            if set.ports.len() >= params.threshold {
                 if let Some(last) = set.last_alerted
-                    && now.duration_since(last) < self.window
+                    && now.duration_since(last) < window
                 {
                     set.ports.clear();
                     set.window_start = now;
@@ -74,7 +62,11 @@ impl ScanDetector {
         };
 
         if let Some((unique_ports, last_dst_ip)) = should_alert {
-            log!(DetectionLog::ScanDetected(key.clone(), unique_ports, self.window_secs,));
+            log!(DetectionLog::ScanDetected(
+                key.clone(),
+                unique_ports,
+                params.window_secs,
+            ));
 
             let event = DetectionEvent {
                 source: DetectionSource::Correlation,
@@ -102,8 +94,9 @@ impl ScanDetector {
         None
     }
 
-    pub fn cleanup(&self) -> usize {
-        capped_cleanup(&self.state, self.window, self.max_tracked, |s| s.window_start)
+    pub fn cleanup(&self, params: &CorrelationDetectorParams, max_tracked: usize) -> usize {
+        let window = Duration::from_secs(params.window_secs);
+        capped_cleanup(&self.state, window, max_tracked, |s| s.window_start)
     }
 }
 
@@ -131,25 +124,27 @@ mod tests {
 
     #[test]
     fn scan_threshold_triggers_alert() {
-        let detector = ScanDetector::new(&test_params(), 10_000);
+        let detector = ScanDetector::default();
+        let params = test_params();
 
         for port in 0..19 {
             let alert = make_alert("10.0.0.1", port);
-            assert!(detector.process(&alert).is_none());
+            assert!(detector.process(&alert, &params).is_none());
         }
 
         let alert = make_alert("10.0.0.1", 19);
-        let event = detector.process(&alert).expect("Should alert at threshold");
+        let event = detector.process(&alert, &params).expect("Should alert at threshold");
         assert_eq!(event.attack_type, "port_scan");
     }
 
     #[test]
     fn different_sources_tracked_independently() {
-        let detector = ScanDetector::new(&test_params(), 10_000);
+        let detector = ScanDetector::default();
+        let params = test_params();
 
         for port in 0..15 {
-            assert!(detector.process(&make_alert("10.0.0.1", port)).is_none());
-            assert!(detector.process(&make_alert("10.0.0.2", port)).is_none());
+            assert!(detector.process(&make_alert("10.0.0.1", port), &params).is_none());
+            assert!(detector.process(&make_alert("10.0.0.2", port), &params).is_none());
         }
     }
 }

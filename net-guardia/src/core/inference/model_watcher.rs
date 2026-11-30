@@ -5,12 +5,12 @@ use std::time::{Duration, SystemTime};
 use arc_swap::ArcSwap;
 use macros::log;
 use tokio::sync::mpsc;
-use tokio::task;
 use tokio::time::sleep;
 
 use super::model_loader::build_adapter;
 use super::runner::Inference;
 use crate::core::inference::model_adapter::ModelSourceState;
+use crate::core::inference::model_lifecycle::ModelLifecycleService;
 use crate::domain::common::config::AppConfig;
 use crate::domain::detection::error::MLError;
 use crate::domain::detection::log::MLLog;
@@ -34,30 +34,21 @@ pub enum ModelReloadOutcome {
 }
 
 pub struct ModelWatcher {
-    inference: Arc<Inference>,
+    lifecycle: Arc<ModelLifecycleService>,
     config: Arc<ArcSwap<AppConfig>>,
-    runtime_loader: Arc<dyn ModelRuntimeLoader>,
-    artifact_resolver: Arc<dyn ModelArtifactResolver>,
     change_source: Arc<dyn ModelChangeSource>,
-    config_loader: Arc<dyn ModelConfigLoader>,
 }
 
 impl ModelWatcher {
     pub fn new(
-        inference: Arc<Inference>,
+        lifecycle: Arc<ModelLifecycleService>,
         config: Arc<ArcSwap<AppConfig>>,
-        runtime_loader: Arc<dyn ModelRuntimeLoader>,
-        artifact_resolver: Arc<dyn ModelArtifactResolver>,
         change_source: Arc<dyn ModelChangeSource>,
-        config_loader: Arc<dyn ModelConfigLoader>,
     ) -> Self {
         Self {
-            inference,
+            lifecycle,
             config,
-            runtime_loader,
-            artifact_resolver,
             change_source,
-            config_loader,
         }
     }
 
@@ -84,23 +75,8 @@ impl ModelWatcher {
             ))
             .await;
             while rx.try_recv().is_ok() {}
-            let inference = Arc::clone(&self.inference);
-            let config = Arc::clone(&self.config);
-            let runtime_loader = Arc::clone(&self.runtime_loader);
-            let artifact_resolver = Arc::clone(&self.artifact_resolver);
-            let config_loader = Arc::clone(&self.config_loader);
-            if let Err(err) = task::spawn_blocking(move || {
-                reload_model_from_disk(
-                    &inference,
-                    &config,
-                    runtime_loader.as_ref(),
-                    artifact_resolver.as_ref(),
-                    config_loader.as_ref(),
-                )
-            })
-            .await
-            {
-                log!(MLLog::ModelReloadJoinFailed(err.to_string()));
+            if let Err(err) = self.lifecycle.reload_after_file_change().await {
+                log!(MLLog::ModelWatcherReloadFailed(err.to_string()));
             }
         }
 

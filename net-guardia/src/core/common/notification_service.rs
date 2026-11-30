@@ -5,14 +5,18 @@ use tokio::task::spawn_blocking;
 
 use crate::common::error::notification::NotificationError;
 use crate::domain::common::config::AppConfig;
+use crate::domain::common::config::constants::AUDIT_ACTOR_SECURITY_ADMIN_PREFIX;
+use crate::domain::common::event::AuditEvent;
+use crate::domain::notification::credentials::{TELEGRAM_CHANNEL, TelegramCredentials};
 use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::{EmailSender, EmailSenderFactory};
-use crate::interface::response::notification::AlertNotifierFactory;
-use crate::interface::system::config_repo::ConfigRepo;
+use crate::interface::response::notification::{AlertNotifierFactory, TelegramConfigStore};
 use crate::interface::system::secret_store::SecretStorePort;
 
+const AUDIT_ACTION_NOTIFICATION_CONFIG_UPDATE: &str = "notification_config_update";
+
 pub struct NotificationService {
-    notif: Arc<dyn ConfigRepo + Send + Sync>,
+    telegram_store: Arc<dyn TelegramConfigStore>,
     config: Arc<ArcSwap<AppConfig>>,
     secrets: Arc<dyn SecretStorePort>,
     alert_notifier_factory: Arc<dyn AlertNotifierFactory>,
@@ -21,14 +25,14 @@ pub struct NotificationService {
 
 impl NotificationService {
     pub fn new(
-        notif: Arc<dyn ConfigRepo + Send + Sync>,
+        telegram_store: Arc<dyn TelegramConfigStore>,
         config: Arc<ArcSwap<AppConfig>>,
         secrets: Arc<dyn SecretStorePort>,
         alert_notifier_factory: Arc<dyn AlertNotifierFactory>,
         email_sender_factory: Arc<dyn EmailSenderFactory>,
     ) -> Self {
         Self {
-            notif,
+            telegram_store,
             config,
             secrets,
             alert_notifier_factory,
@@ -37,39 +41,33 @@ impl NotificationService {
     }
 
     pub async fn get_telegram_config(&self) -> Result<serde_json::Value, Error> {
-        match self.notif.get_notification_config("telegram").await? {
-            Some(json_str) => match serde_json::from_str::<serde_json::Value>(&json_str) {
-                Ok(mut config) => {
-                    let token = match config.get("bot_token").and_then(|t| t.as_str()) {
-                        Some("__encrypted__") => self.secrets.get_secret("telegram_bot_token").await?,
-                        Some(t) => Some(t.to_string()),
-                        None => None,
-                    };
-
-                    if let Some(ref t) = token
-                        && let Some(redacted) = redact_secret(t)
-                    {
-                        config["bot_token_redacted"] = serde_json::Value::String(redacted);
-                    }
-                    config.as_object_mut().map(|obj| obj.remove("bot_token"));
-                    config["configured"] = serde_json::Value::Bool(true);
-                    Ok(config)
-                }
-                Err(_) => Ok(serde_json::json!({"configured": false})),
-            },
-            None => Ok(serde_json::json!({"configured": false})),
+        let Some(credentials) = self.telegram_store.load_telegram_credentials().await? else {
+            return Ok(serde_json::json!({"configured": false}));
+        };
+        let mut config = serde_json::json!({
+            "chat_id": credentials.chat_id,
+            "configured": true,
+        });
+        if let Some(redacted) = redact_secret(&credentials.bot_token) {
+            config["bot_token_redacted"] = serde_json::Value::String(redacted);
         }
+        Ok(config)
     }
 
-    pub async fn set_telegram_config(&self, bot_token: &str, chat_id: &str) -> Result<(), Error> {
+    /// Stores the credentials and their audit row in one transaction; the token is sealed by the
+    /// store and never written in plaintext.
+    pub async fn set_telegram_config(&self, bot_token: &str, chat_id: &str, actor_username: &str) -> Result<(), Error> {
         let (bot_token, chat_id) = telegram_config_fields(bot_token, chat_id)?;
-        self.secrets.set_secret("telegram_bot_token", bot_token).await?;
-        let config_json = serde_json::json!({
-            "bot_token": "__encrypted__",
-            "chat_id": chat_id,
-        })
-        .to_string();
-        self.notif.set_notification_config("telegram", &config_json).await
+        let audit = AuditEvent {
+            actor: format!("{AUDIT_ACTOR_SECURITY_ADMIN_PREFIX}@{actor_username}"),
+            action: AUDIT_ACTION_NOTIFICATION_CONFIG_UPDATE.to_string(),
+            detail: serde_json::json!({ "channel": TELEGRAM_CHANNEL, "chat_id": chat_id }).to_string(),
+        };
+        let credentials = TelegramCredentials {
+            bot_token: bot_token.to_string(),
+            chat_id: chat_id.to_string(),
+        };
+        self.telegram_store.save_telegram_credentials(credentials, audit).await
     }
 
     pub async fn test_telegram(&self) -> Result<(), Error> {

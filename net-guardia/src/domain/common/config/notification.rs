@@ -2,6 +2,7 @@ use macros::config_settings;
 
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
+use crate::domain::notification::credentials::SMTP_PASSWORD_SECRET;
 
 #[config_settings(section = "telegram")]
 #[derive(Debug, Clone)]
@@ -36,9 +37,19 @@ pub struct NotificationConfig {
     pub telegram: TelegramConfig,
     #[setting(flatten)]
     pub smtp: SmtpConfig,
-    #[setting(key = "notification_dispatch_queue_capacity", default = "256", api = false)]
+    #[setting(
+        key = "notification_dispatch_queue_capacity",
+        default = "256",
+        api = false,
+        restart = true
+    )]
     pub dispatch_queue_capacity: usize,
-    #[setting(key = "notification_dispatch_concurrency", default = "4", api = false)]
+    #[setting(
+        key = "notification_dispatch_concurrency",
+        default = "4",
+        api = false,
+        restart = true
+    )]
     pub dispatch_concurrency: usize,
 }
 
@@ -65,6 +76,10 @@ impl TelegramConfig {
 }
 
 impl SmtpConfig {
+    /// Write-only SMTP settings: accepted by the config API, kept sealed outside `settings` and
+    /// never echoed back.
+    pub const SECRET_KEYS: &[&str] = &[SMTP_PASSWORD_SECRET];
+
     fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.port > 0, "notification.smtp.port")
     }

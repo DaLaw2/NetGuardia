@@ -54,8 +54,6 @@ pub struct InferenceRuntime {
     pub ml_inference: Arc<Inference>,
     pub ml_engine: Arc<Engine>,
     pub fusion_metrics: Arc<FusionMetrics>,
-    pub model_runtime_loader: Arc<dyn ModelRuntimeLoader>,
-    pub model_artifact_resolver: Arc<dyn ModelArtifactResolver>,
 }
 
 impl InferenceRuntime {
@@ -178,8 +176,6 @@ impl InferenceRuntime {
             ml_inference,
             ml_engine,
             fusion_metrics,
-            model_runtime_loader,
-            model_artifact_resolver,
         }
     }
 

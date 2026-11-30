@@ -18,26 +18,14 @@ struct TimedDestSet {
     last_alerted: Option<Instant>,
 }
 
+#[derive(Default)]
 pub struct LateralMovementDetector {
     state: DashMap<String, TimedDestSet>,
-    window: Duration,
-    window_secs: u64,
-    threshold: usize,
-    max_tracked: usize,
 }
 
 impl LateralMovementDetector {
-    pub fn new(params: &CorrelationDetectorParams, max_tracked: usize) -> Self {
-        Self {
-            state: DashMap::new(),
-            window: Duration::from_secs(params.window_secs),
-            window_secs: params.window_secs,
-            threshold: params.threshold,
-            max_tracked,
-        }
-    }
-
-    pub fn process(&self, alert: &FlowObservation) -> Option<DetectionEvent> {
+    pub fn process(&self, alert: &FlowObservation, params: &CorrelationDetectorParams) -> Option<DetectionEvent> {
+        let window = Duration::from_secs(params.window_secs);
         if !is_internal_ip(&alert.src_ip) || !is_internal_ip(&alert.dst_ip) {
             return None;
         }
@@ -54,16 +42,16 @@ impl LateralMovementDetector {
 
             let set = entry.value_mut();
 
-            if now.duration_since(set.window_start) >= self.window {
+            if now.duration_since(set.window_start) >= window {
                 set.dests.clear();
                 set.window_start = now;
             }
 
             set.dests.insert(alert.dst_ip.clone());
 
-            if set.dests.len() >= self.threshold {
+            if set.dests.len() >= params.threshold {
                 if let Some(last) = set.last_alerted
-                    && now.duration_since(last) < self.window
+                    && now.duration_since(last) < window
                 {
                     set.dests.clear();
                     set.window_start = now;
@@ -79,7 +67,7 @@ impl LateralMovementDetector {
             log!(DetectionLog::LateralMovementDetected(
                 key.clone(),
                 unique_dests,
-                self.window_secs,
+                params.window_secs,
             ));
 
             let event = DetectionEvent {
@@ -108,8 +96,9 @@ impl LateralMovementDetector {
         None
     }
 
-    pub fn cleanup(&self) -> usize {
-        capped_cleanup(&self.state, self.window, self.max_tracked, |s| s.window_start)
+    pub fn cleanup(&self, params: &CorrelationDetectorParams, max_tracked: usize) -> usize {
+        let window = Duration::from_secs(params.window_secs);
+        capped_cleanup(&self.state, window, max_tracked, |s| s.window_start)
     }
 }
 
@@ -170,21 +159,22 @@ mod tests {
 
     #[test]
     fn lateral_threshold_triggers_for_internal_only() {
-        let detector = LateralMovementDetector::new(&test_params(), 10_000);
+        let detector = LateralMovementDetector::default();
+        let params = test_params();
 
-        assert!(detector.process(&make_alert("10.0.0.1", "8.8.8.8")).is_none());
+        assert!(detector.process(&make_alert("10.0.0.1", "8.8.8.8"), &params).is_none());
 
         for i in 1..5 {
             assert!(
                 detector
-                    .process(&make_alert("10.0.0.1", &format!("10.0.1.{i}")))
+                    .process(&make_alert("10.0.0.1", &format!("10.0.1.{i}")), &params)
                     .is_none(),
                 "Should not alert below threshold"
             );
         }
 
         let event = detector
-            .process(&make_alert("10.0.0.1", "10.0.1.5"))
+            .process(&make_alert("10.0.0.1", "10.0.1.5"), &params)
             .expect("Should alert at threshold");
         assert_eq!(event.source, DetectionSource::Correlation);
     }

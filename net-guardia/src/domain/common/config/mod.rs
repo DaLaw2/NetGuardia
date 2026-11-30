@@ -144,6 +144,57 @@ impl AppConfig {
         values
     }
 
+    pub fn setting_values(&self) -> HashMap<&'static str, String> {
+        let mut values = HashMap::new();
+        values.extend(self.acl.setting_values());
+        values.extend(self.correlation.setting_values());
+        values.extend(self.detection.setting_values());
+        values.extend(self.dns_filter.setting_values());
+        values.extend(self.ebpf.setting_values());
+        values.extend(self.health.setting_values());
+        values.extend(self.http_server.setting_values());
+        values.extend(self.ml.setting_values());
+        values.extend(self.notification.setting_values());
+        values.extend(self.observability.setting_values());
+        values.extend(self.pipeline.setting_values());
+        values.extend(self.soar.setting_values());
+        values.extend(self.suricata.setting_values());
+        values.extend(self.system.setting_values());
+        values
+    }
+
+    /// Settings whose consumers read them only while the runtime is being built, so a new value
+    /// takes effect on the next process start rather than on the next read.
+    pub fn restart_required_keys() -> Vec<&'static str> {
+        let mut keys = Vec::new();
+        keys.extend(AclConfig::restart_required_keys());
+        keys.extend(CorrelationConfig::restart_required_keys());
+        keys.extend(DetectionConfig::restart_required_keys());
+        keys.extend(DnsFilterConfig::restart_required_keys());
+        keys.extend(EbpfConfig::restart_required_keys());
+        keys.extend(HealthConfig::restart_required_keys());
+        keys.extend(HttpServerConfig::restart_required_keys());
+        keys.extend(MlConfig::restart_required_keys());
+        keys.extend(NotificationConfig::restart_required_keys());
+        keys.extend(ObservabilityConfig::restart_required_keys());
+        keys.extend(PipelineConfig::restart_required_keys());
+        keys.extend(SoarConfig::restart_required_keys());
+        keys.extend(SuricataConfig::restart_required_keys());
+        keys.extend(SystemConfig::restart_required_keys());
+        keys
+    }
+
+    /// Restart-required settings whose value in `self` differs from the configuration the running
+    /// process was built from.
+    pub fn pending_restart_keys(&self, running: &AppConfig) -> Vec<&'static str> {
+        let current = self.setting_values();
+        let running = running.setting_values();
+        Self::restart_required_keys()
+            .into_iter()
+            .filter(|key| current.get(key) != running.get(key))
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), SystemError> {
         self.acl.validate()?;
         self.correlation.validate()?;
@@ -193,6 +244,32 @@ mod tests {
         assert_eq!(cfg.http_server.port, 9090);
         assert!(cfg.ml.inference.traffic_logging_mode);
         assert_eq!(cfg.pipeline.ingress, vec!["access_control", "service"]);
+    }
+
+    #[test]
+    fn pending_restart_keys_lists_only_changed_restart_required_settings() {
+        let running = AppConfig::defaults();
+        let values = HashMap::from([
+            ("http_port".to_string(), "9090".to_string()),
+            ("pipeline_ingress".to_string(), "access_control".to_string()),
+            ("soar_max_ttl_secs".to_string(), "3600".to_string()),
+        ]);
+        let updated = AppConfig::from_config_values(&values).expect("config from values");
+
+        let mut pending = updated.pending_restart_keys(&running);
+        pending.sort_unstable();
+
+        assert_eq!(pending, vec!["http_port", "pipeline_ingress"]);
+        assert!(running.pending_restart_keys(&running).is_empty());
+    }
+
+    #[test]
+    fn restart_required_keys_are_known_settings() {
+        let values = AppConfig::defaults().setting_values();
+
+        for key in AppConfig::restart_required_keys() {
+            assert!(values.contains_key(key), "{key} is not a setting");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::adapter::http::setup::SetupToken;
 use crate::adapter::identity::api_key_hasher::HmacApiKeyHasher;
 use crate::adapter::identity::password_hasher::Argon2PasswordHasher;
 use crate::adapter::persistence::Database;
+use crate::adapter::sealed_config_store::SealedConfigStore;
 use crate::adapter::secret_store::SecretStore;
 use crate::common::error::system::SystemError;
 use crate::common::log::system::SystemLog;
@@ -26,7 +27,6 @@ use crate::interface::error::Error;
 use crate::interface::identity::api_key_hasher::ApiKeyHasher;
 use crate::interface::identity::auth_repo::IdentityAuthRepo;
 use crate::interface::system::http_runtime::SetupCompleteFlag;
-use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
 use crate::interface::system::system_state::SystemStateRepo;
 
@@ -57,9 +57,9 @@ pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32], 
     log!(SystemLog::SetupTokenGenerated(setup_token_raw.clone()));
     let database = database.clone();
     let secret_store = Arc::new(SecretStore::new(database.clone()));
+    let config_store = Arc::new(SealedConfigStore::new(database.clone(), secret_store.clone()));
     let setup_service = Arc::new(SetupService::new(
-        database.clone() as Arc<dyn SetupRepo>,
-        secret_store.clone() as Arc<dyn SecretStorePort>,
+        config_store as Arc<dyn SetupRepo>,
         Arc::new(Argon2PasswordHasher),
     ));
     let app_config = Arc::new(ArcSwap::from_pointee(AppConfig::defaults()));

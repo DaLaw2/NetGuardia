@@ -6,16 +6,24 @@ use crate::domain::common::config::require_config_field;
 #[config_settings(section = "suricata")]
 #[derive(Debug, Clone)]
 pub struct SuricataConfig {
-    #[setting(key = "suricata_enabled", default = "false")]
+    #[setting(key = "suricata_enabled", default = "false", restart = true)]
     pub enabled: bool,
-    #[setting(key = "suricata_binary_path", default = "/usr/bin/suricata")]
+    #[setting(key = "suricata_binary_path", default = "/usr/bin/suricata", restart = true)]
     pub binary_path: String,
-    #[setting(key = "suricata_config_path", default = "/etc/netguardia/suricata.yaml")]
+    #[setting(
+        key = "suricata_config_path",
+        default = "/etc/netguardia/suricata.yaml",
+        restart = true
+    )]
     pub config_path: String,
     /// TAP device the data plane copies forwarded frames into; Suricata captures from it.
-    #[setting(key = "suricata_mirror_interface", default = "ngmirror0")]
+    #[setting(key = "suricata_mirror_interface", default = "ngmirror0", restart = true)]
     pub mirror_interface: String,
-    #[setting(key = "suricata_eve_log_path", default = "/var/log/netguardia/eve.json")]
+    #[setting(
+        key = "suricata_eve_log_path",
+        default = "/var/log/netguardia/eve.json",
+        restart = true
+    )]
     pub eve_log_path: String,
     #[setting(key = "suricata_auto_restart_on_crash", default = "true")]
     pub auto_restart_on_crash: bool,
