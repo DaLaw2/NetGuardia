@@ -1,9 +1,8 @@
+use std::collections::VecDeque;
 use std::fmt::{Arguments, Debug, Write as _};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crossbeam::queue::ArrayQueue;
 use parking_lot::Mutex;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
@@ -14,66 +13,52 @@ use crate::common::utils::log_level::level_severity;
 use crate::interface::system::live_logs::{LiveLogQuery, LogEntry, LogSnapshot};
 
 struct LogRingBuffer {
-    queue: ArrayQueue<LogEntry>,
-    snapshot_lock: Mutex<()>,
+    ring: Mutex<Ring>,
+    capacity: usize,
     max_message_bytes: usize,
-    next_id: AtomicU64,
-    latest_id: AtomicU64,
+}
+
+struct Ring {
+    entries: VecDeque<LogEntry>,
+    next_id: u64,
 }
 
 impl LogRingBuffer {
     fn new(capacity: usize, max_message_bytes: usize) -> Self {
-        let cap = capacity.max(1);
+        let capacity = capacity.max(1);
         Self {
-            queue: ArrayQueue::new(cap),
-            snapshot_lock: Mutex::new(()),
+            ring: Mutex::new(Ring {
+                entries: VecDeque::with_capacity(capacity),
+                next_id: 1,
+            }),
+            capacity,
             max_message_bytes: max_message_bytes.max(64),
-            next_id: AtomicU64::new(1),
-            latest_id: AtomicU64::new(0),
         }
     }
 
-    fn push(&self, entry: LogEntry) {
-        self.latest_id.store(entry.id, Ordering::Release);
-        match self.queue.push(entry) {
-            Ok(()) => {}
-            Err(entry) => {
-                let _ = self.queue.pop();
-                let _ = self.queue.push(entry);
-            }
+    fn push(&self, mut entry: LogEntry) {
+        let mut ring = self.ring.lock();
+        entry.id = ring.next_id;
+        ring.next_id += 1;
+        if ring.entries.len() == self.capacity {
+            ring.entries.pop_front();
         }
+        ring.entries.push_back(entry);
     }
 
     fn snapshot(&self, since_id: u64, min_severity: u8, limit: usize) -> LogSnapshot {
-        let _guard = self.snapshot_lock.lock();
-        let cap = self.queue.capacity();
-        let mut entries = Vec::with_capacity(cap.min(limit));
-        let mut drained = Vec::with_capacity(cap);
-
-        while let Some(entry) = self.queue.pop() {
-            drained.push(entry);
-        }
-
-        let total = drained.len();
-        let latest_id = drained.last().map(|e| e.id).unwrap_or(0);
-
-        for entry in &drained {
-            if entries.len() >= limit {
-                break;
-            }
-            if entry.id > since_id && level_severity(entry.level) <= min_severity {
-                entries.push(entry.clone());
-            }
-        }
-
-        for entry in drained {
-            let _ = self.queue.push(entry);
-        }
-
+        let ring = self.ring.lock();
+        let entries = ring
+            .entries
+            .iter()
+            .filter(|entry| entry.id > since_id && level_severity(entry.level) <= min_severity)
+            .take(limit)
+            .cloned()
+            .collect();
         LogSnapshot {
             entries,
-            latest_id,
-            total,
+            latest_id: ring.entries.back().map(|e| e.id).unwrap_or(0),
+            total: ring.entries.len(),
         }
     }
 }
@@ -127,7 +112,7 @@ impl<S: Subscriber> Layer<S> for LogBufferLayer {
             truncate_message(&mut message, self.inner.max_message_bytes);
         }
         let entry = LogEntry {
-            id: self.inner.next_id.fetch_add(1, Ordering::Relaxed),
+            id: 0,
             ts_ms: now_unix_ms(),
             level: level_str(metadata.level()),
             target: metadata.target().to_string(),
