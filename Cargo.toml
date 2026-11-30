@@ -65,7 +65,7 @@ ipnetwork = "0.21.1"
 lru = "0.18.0"
 rusqlite = { version = "0.41", features = ["bundled-sqlcipher"] }
 async-sqlite = { version = "0.7", default-features = false, features = ["bundled-sqlcipher"] }
-argon2 = "0.5"
+argon2 = "0.6.0"
 rand = "0.10.1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
@@ -83,7 +83,7 @@ moka = { version = "0.12", features = ["sync"] }
 notify = "8.2.0"
 sha2 = "0.11.0"
 hmac = "0.13.0"
-aes-gcm = "0.10"
+aes-gcm = "0.11.1"
 hkdf = "0.13.0"
 sd-notify = "0.5.0"
 

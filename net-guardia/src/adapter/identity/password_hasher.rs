@@ -1,5 +1,3 @@
-use argon2::password_hash::SaltString;
-use argon2::password_hash::rand_core::OsRng;
 use argon2::{Argon2, PasswordHash, PasswordHasher as Argon2PasswordHasherTrait, PasswordVerifier};
 
 use crate::domain::identity::error::AuthError;
@@ -10,10 +8,8 @@ pub struct Argon2PasswordHasher;
 
 impl PasswordHasher for Argon2PasswordHasher {
     fn hash_password(&self, password: &str) -> Result<String, Error> {
-        let salt = SaltString::generate(&mut OsRng);
-        let argon2 = Argon2::default();
-        let hash = argon2
-            .hash_password(password.as_bytes(), &salt)
+        let hash: PasswordHash = Argon2::default()
+            .hash_password(password.as_bytes())
             .map_err(|_| AuthError::InvalidCredentials)?;
         Ok(hash.to_string())
     }
@@ -27,6 +23,46 @@ impl PasswordHasher for Argon2PasswordHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::identity::auth_service::DUMMY_HASH;
+
+    const ARGON2_V05_FIXTURE_PASSWORD: &str = "test-password";
+    const ARGON2_V05_FIXTURE_HASH: &str =
+        "$argon2id$v=19$m=19456,t=2,p=1$JuDirwnkyguVnoZmRmjmMw$Q/XSFQ5Ghn/olDS05YqPCmiy6W7b7rrVlyRAC121Vyc";
+
+    #[test]
+    fn verifies_hash_produced_by_argon2_v05() {
+        let hasher = Argon2PasswordHasher;
+
+        assert!(
+            hasher
+                .verify_password(ARGON2_V05_FIXTURE_PASSWORD, ARGON2_V05_FIXTURE_HASH)
+                .unwrap()
+        );
+        assert!(
+            !hasher
+                .verify_password("wrong-password", ARGON2_V05_FIXTURE_HASH)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn dummy_hash_runs_a_full_verification() {
+        assert!(
+            !Argon2PasswordHasher
+                .verify_password("any-password", DUMMY_HASH)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn new_hashes_keep_the_stored_phc_parameters() {
+        let hash = Argon2PasswordHasher.hash_password("test-password").unwrap();
+
+        assert!(
+            hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+            "unexpected PHC prefix: {hash}"
+        );
+    }
 
     #[test]
     fn hashes_and_verifies_passwords() {

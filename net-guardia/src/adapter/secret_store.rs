@@ -1,8 +1,8 @@
 use std::env;
 use std::sync::Arc;
 
-use aes_gcm::aead::{Aead, KeyInit, OsRng};
-use aes_gcm::{AeadCore, Aes256Gcm, Nonce};
+use aes_gcm::aead::{Aead, Generate, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hkdf::Hkdf;
@@ -56,7 +56,7 @@ impl SecretStore {
     fn encrypt(&self, plaintext: &str) -> Result<String, Error> {
         match &self.cipher {
             Some(cipher) => {
-                let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+                let nonce = Nonce::try_generate().map_err(CryptoError::EncryptionFailed)?;
                 let ciphertext = cipher
                     .encrypt(&nonce, plaintext.as_bytes())
                     .map_err(CryptoError::EncryptionFailed)?;
@@ -150,6 +150,48 @@ impl SecretStorePort for SecretStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AES_GCM_V010_FIXTURE_KEY: &str = "test-secrets-key";
+    const AES_GCM_V010_FIXTURE_PLAINTEXT: &str = "test-plaintext-secret";
+    const AES_GCM_V010_FIXTURE_ENVELOPE: &str = r#"{"alg":"aes-256-gcm","ct":"4nqzB1X6Courbqh47uJgn6PZZptmrtwn6zMWzB7AU4pg4DA0Sg==","nonce":"swNdiRcVmg0znbr6","v":1}"#;
+
+    async fn store_with_key(key: &[u8]) -> SecretStore {
+        let hk = Hkdf::<Sha256>::new(Some(b"netguardia-v1-salt"), key);
+        let mut okm = [0u8; 32];
+        hk.expand(b"netguardia-envelope-v1", &mut okm).unwrap();
+        SecretStore {
+            database: Arc::new(Database::new(":memory:").await.unwrap()),
+            cipher: Some(Aes256Gcm::new_from_slice(&okm).unwrap()),
+        }
+    }
+
+    #[tokio::test]
+    async fn decrypts_envelope_produced_by_aes_gcm_v010() {
+        let store = store_with_key(AES_GCM_V010_FIXTURE_KEY.as_bytes()).await;
+
+        let decrypted = store.decrypt(AES_GCM_V010_FIXTURE_ENVELOPE).unwrap();
+
+        assert_eq!(decrypted, AES_GCM_V010_FIXTURE_PLAINTEXT);
+    }
+
+    #[tokio::test]
+    async fn aes_gcm_v010_envelope_rejects_wrong_key() {
+        let store = store_with_key(b"wrong-secrets-key").await;
+
+        assert!(store.decrypt(AES_GCM_V010_FIXTURE_ENVELOPE).is_err());
+    }
+
+    #[tokio::test]
+    async fn new_envelopes_keep_the_v1_format() {
+        let store = store_with_key(AES_GCM_V010_FIXTURE_KEY.as_bytes()).await;
+
+        let envelope: serde_json::Value = serde_json::from_str(&store.encrypt("value").unwrap()).unwrap();
+
+        assert_eq!(envelope["v"], 1);
+        assert_eq!(envelope["alg"], "aes-256-gcm");
+        let nonce = STANDARD.decode(envelope["nonce"].as_str().unwrap()).unwrap();
+        assert_eq!(nonce.len(), AES_GCM_NONCE_LEN);
+    }
 
     async fn store_with_cipher() -> SecretStore {
         let hk = Hkdf::<Sha256>::new(Some(b"netguardia-v1-salt"), b"test-key-for-unit-tests");
