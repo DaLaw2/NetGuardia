@@ -331,7 +331,20 @@ where
     F: FnOnce() -> Result<R, MLError> + Send + 'static,
     R: Send + 'static,
 {
-    let permit = OnnxLoadPermit::try_acquire(&path)?;
+    load_with_timeout_limited(&ONNX_LOAD_THREADS, path, budget, f)
+}
+
+fn load_with_timeout_limited<F, R>(
+    load_threads: &'static AtomicUsize,
+    path: PathBuf,
+    budget: Duration,
+    f: F,
+) -> Result<R, MLError>
+where
+    F: FnOnce() -> Result<R, MLError> + Send + 'static,
+    R: Send + 'static,
+{
+    let permit = OnnxLoadPermit::try_acquire(load_threads, &path)?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let _permit = permit;
@@ -347,11 +360,13 @@ where
     }
 }
 
-struct OnnxLoadPermit;
+struct OnnxLoadPermit {
+    load_threads: &'static AtomicUsize,
+}
 
 impl OnnxLoadPermit {
-    fn try_acquire(path: &Path) -> Result<Self, MLError> {
-        let mut current = ONNX_LOAD_THREADS.load(Ordering::Acquire);
+    fn try_acquire(load_threads: &'static AtomicUsize, path: &Path) -> Result<Self, MLError> {
+        let mut current = load_threads.load(Ordering::Acquire);
         loop {
             if current >= MAX_CONCURRENT_ONNX_LOADS {
                 return Err(MLError::ModelLoadFailed(
@@ -359,8 +374,8 @@ impl OnnxLoadPermit {
                     format!("too many concurrent ONNX loads ({MAX_CONCURRENT_ONNX_LOADS})"),
                 ));
             }
-            match ONNX_LOAD_THREADS.compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Ok(Self),
+            match load_threads.compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Ok(Self { load_threads }),
                 Err(next) => current = next,
             }
         }
@@ -369,7 +384,7 @@ impl OnnxLoadPermit {
 
 impl Drop for OnnxLoadPermit {
     fn drop(&mut self) {
-        ONNX_LOAD_THREADS.fetch_sub(1, Ordering::AcqRel);
+        self.load_threads.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -428,6 +443,7 @@ mod tests {
     use super::*;
 
     static LOAD_TIMEOUT_TEST_LOCK: Mutex<()> = Mutex::new(());
+    static TEST_LOAD_THREADS: AtomicUsize = AtomicUsize::new(0);
 
     fn workspace_model(file: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(file)
@@ -460,8 +476,12 @@ mod tests {
     #[test]
     fn load_with_timeout_passes_fast_loader() {
         let _guard = LOAD_TIMEOUT_TEST_LOCK.lock().unwrap();
-        let result: Result<u32, MLError> =
-            load_with_timeout(PathBuf::from("/tmp/fast.onnx"), Duration::from_millis(500), || Ok(42));
+        let result: Result<u32, MLError> = load_with_timeout_limited(
+            &TEST_LOAD_THREADS,
+            PathBuf::from("/tmp/fast.onnx"),
+            Duration::from_millis(500),
+            || Ok(42),
+        );
         assert_eq!(result.ok(), Some(42));
     }
 
@@ -469,10 +489,11 @@ mod tests {
     fn load_with_timeout_returns_timeout_error_when_budget_exceeded() {
         let _guard = LOAD_TIMEOUT_TEST_LOCK.lock().unwrap();
         let path = PathBuf::from("/tmp/slow.onnx");
-        let result: Result<u32, MLError> = load_with_timeout(path.clone(), Duration::from_millis(50), || {
-            thread::sleep(Duration::from_millis(500));
-            Ok(42)
-        });
+        let result: Result<u32, MLError> =
+            load_with_timeout_limited(&TEST_LOAD_THREADS, path.clone(), Duration::from_millis(50), || {
+                thread::sleep(Duration::from_millis(500));
+                Ok(42)
+            });
         match result {
             Err(MLError::ModelLoadTimeout {
                 path: got_path,
@@ -491,12 +512,13 @@ mod tests {
         let _guard = LOAD_TIMEOUT_TEST_LOCK.lock().unwrap();
         let path = PathBuf::from("/tmp/bad.onnx");
         let err_path = path.clone();
-        let result: Result<u32, MLError> = load_with_timeout(path, Duration::from_millis(500), move || {
-            Err(MLError::ModelLoadFailed(
-                err_path,
-                "synthetic parse failure".to_string(),
-            ))
-        });
+        let result: Result<u32, MLError> =
+            load_with_timeout_limited(&TEST_LOAD_THREADS, path, Duration::from_millis(500), move || {
+                Err(MLError::ModelLoadFailed(
+                    err_path,
+                    "synthetic parse failure".to_string(),
+                ))
+            });
         match result {
             Err(MLError::ModelLoadFailed { err, .. }) => assert!(err.contains("synthetic")),
             other => panic!("expected ModelLoadFailed, got {other:?}"),
