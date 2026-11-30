@@ -6,11 +6,11 @@ use crate::domain::common::config::require_config_field;
 #[config_settings(section = "http")]
 #[derive(Debug, Clone)]
 pub struct HttpServerConfig {
-    #[setting(key = "http_port", default = "8080")]
+    #[setting(key = "http_port", default = "8080", restart = true)]
     pub port: u16,
-    #[setting(key = "cors_allowed_origins", default = "", api = false)]
+    #[setting(key = "cors_allowed_origins", default = "", api = false, restart = true)]
     pub cors_allowed_origins: Vec<String>,
-    #[setting(key = "force_https", default = "false")]
+    #[setting(key = "force_https", default = "false", restart = true)]
     pub force_https: bool,
     #[setting(key = "session_expiry_hours", default = "24")]
     pub session_expiry_hours: u64,

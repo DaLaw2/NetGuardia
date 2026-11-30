@@ -6,35 +6,35 @@ use crate::domain::common::config::require_config_field;
 #[config_settings]
 #[derive(Debug, Clone)]
 pub struct EbpfConfig {
-    #[setting(section = "network", key = "ingress_interface", default = "eth0")]
+    #[setting(section = "network", key = "ingress_interface", default = "eth0", restart = true)]
     pub ingress_ifname: String,
-    #[setting(section = "network", key = "egress_interface", default = "eth1")]
+    #[setting(section = "network", key = "egress_interface", default = "eth1", restart = true)]
     pub egress_ifname: String,
     #[setting(section = "network", key = "refresh_interval", default = "5")]
     pub refresh_interval: u64,
-    #[setting(section = "xdp", key = "channel_size", default = "4096")]
+    #[setting(section = "xdp", key = "channel_size", default = "4096", restart = true)]
     pub channel_size: usize,
-    #[setting(section = "xdp", key = "fill_queue_size", default = "4096")]
+    #[setting(section = "xdp", key = "fill_queue_size", default = "4096", restart = true)]
     pub fill_queue_size: u32,
-    #[setting(section = "xdp", key = "comp_queue_size", default = "4096")]
+    #[setting(section = "xdp", key = "comp_queue_size", default = "4096", restart = true)]
     pub comp_queue_size: u32,
-    #[setting(section = "xdp", key = "tx_queue_size", default = "4096")]
+    #[setting(section = "xdp", key = "tx_queue_size", default = "4096", restart = true)]
     pub tx_queue_size: u32,
-    #[setting(section = "xdp", key = "rx_queue_size", default = "4096")]
+    #[setting(section = "xdp", key = "rx_queue_size", default = "4096", restart = true)]
     pub rx_queue_size: u32,
-    #[setting(section = "xdp", key = "frame_size", default = "4096")]
+    #[setting(section = "xdp", key = "frame_size", default = "4096", restart = true)]
     pub frame_size: u32,
-    #[setting(section = "xdp", key = "frame_count", default = "4096")]
+    #[setting(section = "xdp", key = "frame_count", default = "4096", restart = true)]
     pub frame_count: u32,
-    #[setting(section = "xdp", key = "packet_buffer_size", default = "2048")]
+    #[setting(section = "xdp", key = "packet_buffer_size", default = "2048", restart = true)]
     pub packet_buffer_size: usize,
-    #[setting(section = "xdp", key = "buffer_pool_capacity", default = "1024")]
+    #[setting(section = "xdp", key = "buffer_pool_capacity", default = "1024", restart = true)]
     pub buffer_pool_capacity: usize,
-    #[setting(section = "xdp", key = "xsk_completion_batch_size", default = "256")]
+    #[setting(section = "xdp", key = "xsk_completion_batch_size", default = "256", restart = true)]
     pub xsk_completion_batch_size: usize,
-    #[setting(section = "xdp", key = "xsk_rx_batch_size", default = "64")]
+    #[setting(section = "xdp", key = "xsk_rx_batch_size", default = "64", restart = true)]
     pub xsk_rx_batch_size: usize,
-    #[setting(section = "xdp", key = "xsk_tx_batch_size", default = "64")]
+    #[setting(section = "xdp", key = "xsk_tx_batch_size", default = "64", restart = true)]
     pub xsk_tx_batch_size: usize,
     #[setting(section = "xdp", key = "default_packet_rate", default = "10000", api = false)]
     pub default_packet_rate: u64,

@@ -6,19 +6,19 @@ use crate::domain::common::config::require_config_field;
 #[config_settings(section = "ml")]
 #[derive(Debug, Clone)]
 pub struct FlowConfig {
-    #[setting(key = "ml_flow_max_packets_per_direction", default = "1000")]
+    #[setting(key = "ml_flow_max_packets_per_direction", default = "1000", restart = true)]
     pub max_packets_per_direction: usize,
-    #[setting(key = "ml_flow_max_periods", default = "1000")]
+    #[setting(key = "ml_flow_max_periods", default = "1000", restart = true)]
     pub max_periods: usize,
-    #[setting(key = "ml_flow_idle_threshold_us", default = "1000000")]
+    #[setting(key = "ml_flow_idle_threshold_us", default = "1000000", restart = true)]
     pub idle_threshold_us: u64,
-    #[setting(key = "ml_flow_bulk_min_packets", default = "4")]
+    #[setting(key = "ml_flow_bulk_min_packets", default = "4", restart = true)]
     pub bulk_min_packets: u64,
-    #[setting(key = "ml_flow_bulk_min_bytes", default = "1000")]
+    #[setting(key = "ml_flow_bulk_min_bytes", default = "1000", restart = true)]
     pub bulk_min_bytes: u64,
-    #[setting(key = "ml_flow_idle_timeout_us", default = "120000000")]
+    #[setting(key = "ml_flow_idle_timeout_us", default = "120000000", restart = true)]
     pub idle_timeout_us: u64,
-    #[setting(key = "ml_flow_terminated_timeout_us", default = "5000000")]
+    #[setting(key = "ml_flow_terminated_timeout_us", default = "5000000", restart = true)]
     pub terminated_timeout_us: u64,
 }
 

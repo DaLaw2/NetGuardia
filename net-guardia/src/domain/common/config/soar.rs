@@ -10,7 +10,7 @@ pub struct SoarConfig {
     pub max_auto_block_cap: u32,
     #[setting(key = "soar_max_ttl_secs", default = "86400")]
     pub max_ttl_secs: u64,
-    #[setting(key = "soar_handle_concurrency", default = "16")]
+    #[setting(key = "soar_handle_concurrency", default = "16", restart = true)]
     pub handle_concurrency: usize,
     #[setting(key = "soar_max_pending_unblock_retries", default = "5")]
     pub max_pending_unblock_retries: i64,
@@ -28,13 +28,13 @@ pub struct SoarConfig {
     pub default_single_source_high_min_confidence: f32,
     #[setting(key = "soar_default_cooldown_expiry_secs", default = "3600")]
     pub default_cooldown_expiry_secs: u64,
-    #[setting(key = "soar_rate_limit_cmd_channel_capacity", default = "64")]
+    #[setting(key = "soar_rate_limit_cmd_channel_capacity", default = "64", restart = true)]
     pub rate_limit_cmd_channel_capacity: usize,
-    #[setting(key = "soar_frequency_max_tracked_keys", default = "50000")]
+    #[setting(key = "soar_frequency_max_tracked_keys", default = "50000", restart = true)]
     pub frequency_max_tracked_keys: usize,
-    #[setting(key = "soar_frequency_max_events_per_key", default = "200")]
+    #[setting(key = "soar_frequency_max_events_per_key", default = "200", restart = true)]
     pub frequency_max_events_per_key: usize,
-    #[setting(key = "soar_frequency_retention_secs", default = "7200")]
+    #[setting(key = "soar_frequency_retention_secs", default = "7200", restart = true)]
     pub frequency_retention_secs: u64,
     #[setting(key = "soar_fallback_cooldown_secs", default = "300")]
     pub fallback_cooldown_secs: i64,

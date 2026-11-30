@@ -22,9 +22,9 @@ pub struct HealthConfig {
     pub temp_issue_celsius: f32,
     #[setting(key = "health_temp_warn_celsius", default = "70.0")]
     pub temp_warn_celsius: f32,
-    #[setting(key = "health_monitoring_interval_secs", default = "5")]
+    #[setting(key = "health_monitoring_interval_secs", default = "5", restart = true)]
     pub monitoring_interval_secs: u64,
-    #[setting(key = "health_broadcast_channel_capacity", default = "100")]
+    #[setting(key = "health_broadcast_channel_capacity", default = "100", restart = true)]
     pub broadcast_channel_capacity: usize,
 }
 

@@ -106,6 +106,19 @@ impl SystemConfig {
         vec![("enforce_mode", self.enforce_mode.to_string())]
     }
 
+    pub fn setting_values(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("enforce_mode", self.enforce_mode.to_string()),
+            ("database_path", self.database_path.clone()),
+            ("report_dir", self.report_dir.clone()),
+            ("log_dir", self.log_dir.clone()),
+        ]
+    }
+
+    pub fn restart_required_keys() -> Vec<&'static str> {
+        vec!["database_path", "log_dir"]
+    }
+
     pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(is_valid_enforce_mode(self.enforce_mode.as_str()), "system.enforce_mode")
     }

@@ -13,13 +13,31 @@ use crate::interface::error::Error;
 use crate::interface::system::config_repo::ConfigRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 
-const SECRET_KEYS: &[&str] = &["smtp_password"];
+const SECRET_KEYS: &[(&str, &str)] = &[("smtp", "smtp_password")];
 const CLEARABLE_CONFIG_KEYS: &[&str] = &["smtp_host", "smtp_username", "smtp_sender", "smtp_recipient"];
+const PIPELINE_SECTION: &str = "pipeline";
+const PIPELINE_FIELDS: &[(&str, &str)] = &[("ingress", "pipeline_ingress"), ("egress", "pipeline_egress")];
+
+/// Result of an accepted configuration update.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfigUpdate {
+    pub updated: Vec<String>,
+    /// Updated settings that were persisted but only take effect after the process restarts.
+    pub restart_required: Vec<String>,
+}
+
+#[derive(Default)]
+struct ConfigChange {
+    values: Vec<(String, String)>,
+    secrets: Vec<(String, String)>,
+    updated: Vec<String>,
+}
 
 pub struct ConfigService {
     db: Arc<dyn ConfigRepo>,
     secrets: Option<Arc<dyn SecretStorePort>>,
     app_config: Arc<ArcSwap<AppConfig>>,
+    running_config: Arc<AppConfig>,
 }
 
 struct CandidateConfigRepo {
@@ -66,11 +84,15 @@ impl ConfigRepo for CandidateConfigRepo {
 }
 
 impl ConfigService {
+    /// `app_config` must still hold the snapshot the runtime was built from: it becomes the
+    /// baseline that restart-required changes are compared against.
     pub fn new(db: Arc<dyn ConfigRepo>, app_config: Arc<ArcSwap<AppConfig>>) -> Self {
+        let running_config = app_config.load_full();
         Self {
             db,
             secrets: None,
             app_config,
+            running_config,
         }
     }
 
@@ -101,63 +123,114 @@ impl ConfigService {
         root.into()
     }
 
-    pub async fn update_config(&self, body: &serde_json::Value) -> Result<Vec<String>, Error> {
-        let mut updated: Vec<String> = Vec::new();
-        let mut config_values = Vec::new();
-        let mut secrets_to_save = Vec::new();
-
-        for section in ConfigSection::ALL {
-            if let Some(section_obj) = body.get(section.name()).and_then(|v| v.as_object()) {
-                section.for_each_key(|key| {
-                    if let Some(val) = section_obj.get(key).and_then(|v| config_json_value_as_string(key, v)) {
-                        config_values.push((key.to_string(), val));
-                        updated.push(key.to_string());
-                    }
-                });
-            }
-        }
-
-        if let Some(ref secrets) = self.secrets {
-            for key in SECRET_KEYS {
-                let section = key.split('_').next().unwrap_or("");
-                if let Some(val) = body
-                    .get(section)
-                    .and_then(|v| v.as_object())
-                    .and_then(|obj| obj.get(*key))
-                    .and_then(json_value_as_string)
-                {
-                    let envelope = secrets.encrypt_envelope(&val)?;
-                    secrets_to_save.push((key.to_string(), envelope));
-                    config_values.push((key.to_string(), String::new()));
-                    updated.push(key.to_string());
-                }
-            }
-        }
-
-        if let Some(pipeline_obj) = body.get("pipeline").and_then(|v| v.as_object()) {
-            for (field, db_key) in [("ingress", "pipeline_ingress"), ("egress", "pipeline_egress")] {
-                if let Some(val) = pipeline_obj.get(field).and_then(|v| v.as_str()) {
-                    let stages = normalize_pipeline_stages(val)?;
-                    config_values.push((db_key.to_string(), stages.join(",")));
-                    updated.push(db_key.to_string());
-                }
-            }
-        }
+    pub async fn update_config(&self, body: &serde_json::Value) -> Result<ConfigUpdate, Error> {
+        let mut change = parse_config_change(body)?;
+        self.seal_secrets(&mut change)?;
 
         let candidate_repo = CandidateConfigRepo {
             base: self.db.clone(),
-            values: config_values.iter().cloned().collect(),
+            values: change.values.iter().cloned().collect(),
         };
         let new_cfg = load_app_config(&candidate_repo).await?;
-        reject_unapplied_config_values(&config_values, &new_cfg)?;
+        reject_unapplied_config_values(&change.values, &new_cfg)?;
+
+        let pending = new_cfg.pending_restart_keys(&self.running_config);
+        let restart_required = change
+            .updated
+            .iter()
+            .filter(|key| pending.contains(&key.as_str()))
+            .cloned()
+            .collect();
 
         self.db
-            .update_config_values_atomically(config_values, secrets_to_save)
+            .update_config_values_atomically(change.values, change.secrets)
             .await?;
         self.app_config.store(Arc::new(new_cfg));
 
-        Ok(updated)
+        Ok(ConfigUpdate {
+            updated: change.updated,
+            restart_required,
+        })
     }
+
+    /// Persisted restart-required settings that differ from what the running process was built
+    /// with. Empty once the process restarts, or when a change is reverted before restarting.
+    pub fn pending_restart_keys(&self) -> Vec<&'static str> {
+        self.app_config.load().pending_restart_keys(&self.running_config)
+    }
+
+    fn seal_secrets(&self, change: &mut ConfigChange) -> Result<(), Error> {
+        if change.secrets.is_empty() {
+            return Ok(());
+        }
+        let Some(ref secrets) = self.secrets else {
+            return Err(SystemError::ConfigKeyNotWritable(change.secrets[0].0.clone()).into());
+        };
+        for (key, value) in change.secrets.iter_mut() {
+            *value = secrets.encrypt_envelope(value)?;
+            change.values.push((key.clone(), String::new()));
+        }
+        Ok(())
+    }
+}
+
+fn parse_config_change(body: &serde_json::Value) -> Result<ConfigChange, Error> {
+    let body = body.as_object().ok_or(SystemError::ConfigBodyNotObject)?;
+    let settings = AppConfig::defaults().setting_values();
+    let mut change = ConfigChange::default();
+
+    for (section_name, section_value) in body {
+        if section_name == PIPELINE_SECTION {
+            parse_pipeline_change(section_value, &mut change)?;
+            continue;
+        }
+        let section = ConfigSection::ALL
+            .iter()
+            .find(|section| section.name() == section_name)
+            .ok_or_else(|| SystemError::UnknownConfigSection(section_name.clone()))?;
+        let section_obj = section_value
+            .as_object()
+            .ok_or_else(|| SystemError::InvalidConfigField(section_name.clone()))?;
+
+        let mut section_keys = Vec::new();
+        section.for_each_key(|key| section_keys.push(key));
+        for (key, value) in section_obj {
+            if let Some(&known) = section_keys.iter().find(|known| **known == key) {
+                if let Some(val) = config_json_value_as_string(known, value) {
+                    change.values.push((known.to_string(), val));
+                    change.updated.push(known.to_string());
+                }
+            } else if SECRET_KEYS.contains(&(section_name.as_str(), key.as_str())) {
+                if let Some(val) = json_value_as_string(value) {
+                    change.secrets.push((key.clone(), val));
+                    change.updated.push(key.clone());
+                }
+            } else if settings.contains_key(key.as_str()) {
+                Err(SystemError::ConfigKeyNotWritable(key.clone()))?;
+            } else {
+                Err(SystemError::UnknownConfigKey(section_name.clone(), key.clone()))?;
+            }
+        }
+    }
+    Ok(change)
+}
+
+/// The `pipeline` shorthand is the only way to write the `pipeline_*` settings: they are not
+/// exposed as section keys, so stage lists are always normalized before they are persisted.
+fn parse_pipeline_change(value: &serde_json::Value, change: &mut ConfigChange) -> Result<(), Error> {
+    let pipeline_obj = value
+        .as_object()
+        .ok_or_else(|| SystemError::InvalidConfigField(PIPELINE_SECTION))?;
+    for (field, value) in pipeline_obj {
+        let Some((_, db_key)) = PIPELINE_FIELDS.iter().find(|(name, _)| name == field) else {
+            return Err(SystemError::UnknownConfigKey(PIPELINE_SECTION, field.clone()).into());
+        };
+        let raw = value.as_str().ok_or_else(|| SystemError::InvalidConfigField(*db_key))?;
+        let stages = normalize_pipeline_stages(raw)?;
+        change.values.push((db_key.to_string(), stages.join(",")));
+        change.updated.push(db_key.to_string());
+    }
+    Ok(())
 }
 
 fn json_value_as_string(v: &serde_json::Value) -> Option<String> {
@@ -188,9 +261,9 @@ fn config_json_value_as_string(key: &str, v: &serde_json::Value) -> Option<Strin
 }
 
 fn reject_unapplied_config_values(config_values: &[(String, String)], new_cfg: &AppConfig) -> Result<(), Error> {
-    let applied_values = new_cfg.api_setting_values();
+    let applied_values = new_cfg.setting_values();
     for (key, value) in config_values {
-        if SECRET_KEYS.contains(&key.as_str()) || matches!(key.as_str(), "pipeline_ingress" | "pipeline_egress") {
+        if SECRET_KEYS.iter().any(|(_, secret)| secret == key) {
             continue;
         }
         let Some(applied) = applied_values.get(key.as_str()) else {
@@ -207,6 +280,93 @@ fn reject_unapplied_config_values(config_values: &[(String, String)], new_cfg: &
 mod tests {
     use super::*;
     use crate::adapter::persistence::Database;
+
+    async fn service_with_db() -> (ConfigService, Arc<Database>, Arc<ArcSwap<AppConfig>>) {
+        let db = Arc::new(Database::new(":memory:").await.expect("test db"));
+        let app_config = Arc::new(ArcSwap::from_pointee(
+            load_app_config(db.as_ref()).await.expect("initial config"),
+        ));
+        let service = ConfigService::new(db.clone() as Arc<dyn ConfigRepo>, app_config.clone());
+        (service, db, app_config)
+    }
+
+    #[tokio::test]
+    async fn restart_required_changes_are_persisted_and_reported() {
+        let (service, db, app_config) = service_with_db().await;
+
+        let body = serde_json::json!({
+            "xdp": { "channel_size": 8192 },
+            "soar": { "soar_max_ttl_secs": 3600 },
+            "pipeline": { "ingress": "access_control,service" }
+        });
+        let update = service.update_config(&body).await.expect("update");
+
+        assert_eq!(
+            update.restart_required,
+            vec!["pipeline_ingress".to_string(), "channel_size".to_string()]
+        );
+        assert_eq!(
+            db.get_config_value("channel_size").await.unwrap(),
+            Some("8192".to_string())
+        );
+        assert_eq!(app_config.load().soar.max_ttl_secs, 3600);
+        let mut pending = service.pending_restart_keys();
+        pending.sort_unstable();
+        assert_eq!(pending, vec!["channel_size", "pipeline_ingress"]);
+    }
+
+    #[tokio::test]
+    async fn reverting_a_restart_required_change_clears_pending_restart() {
+        let (service, _db, _app_config) = service_with_db().await;
+
+        let changed = serde_json::json!({ "xdp": { "channel_size": 8192 } });
+        service.update_config(&changed).await.expect("change");
+        assert_eq!(service.pending_restart_keys(), vec!["channel_size"]);
+
+        let reverted = serde_json::json!({ "xdp": { "channel_size": 4096 } });
+        let update = service.update_config(&reverted).await.expect("revert");
+
+        assert!(update.restart_required.is_empty());
+        assert!(service.pending_restart_keys().is_empty());
+    }
+
+    #[tokio::test]
+    async fn non_api_key_in_section_is_rejected() {
+        let (service, db, _app_config) = service_with_db().await;
+
+        let body = serde_json::json!({ "http": { "cors_allowed_origins": "https://evil.test" } });
+        let err = service.update_config(&body).await.expect_err("non-api key");
+
+        assert!(matches!(err, Error::System(SystemError::ConfigKeyNotWritable { .. })));
+        assert_eq!(db.get_config_value("cors_allowed_origins").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn non_api_key_under_another_section_is_rejected() {
+        let (service, db, _app_config) = service_with_db().await;
+
+        let body = serde_json::json!({ "network": { "pipeline_ingress": "service" } });
+        let err = service.update_config(&body).await.expect_err("non-api key");
+
+        assert!(matches!(err, Error::System(SystemError::ConfigKeyNotWritable { .. })));
+        assert_eq!(db.get_config_value("pipeline_ingress").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn unknown_keys_sections_and_pipeline_fields_are_rejected() {
+        let (service, db, _app_config) = service_with_db().await;
+
+        for body in [
+            serde_json::json!({ "http": { "http_port": 9090, "no_such_key": 1 } }),
+            serde_json::json!({ "no_such_section": { "http_port": 9090 } }),
+            serde_json::json!({ "pipeline": { "ingress": "service", "mirror": "service" } }),
+            serde_json::json!(["http_port"]),
+        ] {
+            assert!(service.update_config(&body).await.is_err(), "{body} accepted");
+        }
+        assert_eq!(db.get_config_value("http_port").await.unwrap(), None);
+        assert_eq!(db.get_config_value("pipeline_ingress").await.unwrap(), None);
+    }
 
     #[tokio::test]
     async fn invalid_config_update_is_not_persisted() {
@@ -308,9 +468,10 @@ mod tests {
             }
         });
 
-        let updated = service.update_config(&body).await.expect("clear smtp recipient");
+        let update = service.update_config(&body).await.expect("clear smtp recipient");
 
-        assert_eq!(updated, vec!["smtp_recipient".to_string()]);
+        assert_eq!(update.updated, vec!["smtp_recipient".to_string()]);
+        assert!(update.restart_required.is_empty());
         assert_eq!(
             db.get_config_value("smtp_recipient").await.unwrap(),
             Some(String::new())
@@ -335,15 +496,15 @@ mod tests {
             }
         });
 
-        let updated = service.update_config(&body).await.expect("update smtp config");
+        let update = service.update_config(&body).await.expect("update smtp config");
 
         assert_eq!(
-            updated,
+            update.updated,
             vec![
                 "smtp_host".to_string(),
-                "smtp_username".to_string(),
+                "smtp_recipient".to_string(),
                 "smtp_sender".to_string(),
-                "smtp_recipient".to_string()
+                "smtp_username".to_string()
             ]
         );
         assert_eq!(

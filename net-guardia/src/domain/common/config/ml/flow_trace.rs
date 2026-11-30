@@ -6,13 +6,13 @@ use crate::domain::common::config::require_config_field;
 #[config_settings(section = "flow_trace")]
 #[derive(Debug, Clone)]
 pub struct FlowTraceConfig {
-    #[setting(key = "flow_trace_max_file_bytes", default = "524288000")]
+    #[setting(key = "flow_trace_max_file_bytes", default = "524288000", restart = true)]
     pub max_file_bytes: u64,
-    #[setting(key = "flow_trace_max_file_age_secs", default = "3600")]
+    #[setting(key = "flow_trace_max_file_age_secs", default = "3600", restart = true)]
     pub max_file_age_secs: u64,
-    #[setting(key = "flow_trace_total_budget_bytes", default = "10737418240")]
+    #[setting(key = "flow_trace_total_budget_bytes", default = "10737418240", restart = true)]
     pub total_budget_bytes: u64,
-    #[setting(key = "traffic_logger_channel_capacity", default = "65536")]
+    #[setting(key = "traffic_logger_channel_capacity", default = "65536", restart = true)]
     pub traffic_logger_channel_capacity: usize,
 }
 

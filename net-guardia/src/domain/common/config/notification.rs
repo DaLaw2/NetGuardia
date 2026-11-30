@@ -36,9 +36,19 @@ pub struct NotificationConfig {
     pub telegram: TelegramConfig,
     #[setting(flatten)]
     pub smtp: SmtpConfig,
-    #[setting(key = "notification_dispatch_queue_capacity", default = "256", api = false)]
+    #[setting(
+        key = "notification_dispatch_queue_capacity",
+        default = "256",
+        api = false,
+        restart = true
+    )]
     pub dispatch_queue_capacity: usize,
-    #[setting(key = "notification_dispatch_concurrency", default = "4", api = false)]
+    #[setting(
+        key = "notification_dispatch_concurrency",
+        default = "4",
+        api = false,
+        restart = true
+    )]
     pub dispatch_concurrency: usize,
 }
 
