@@ -57,8 +57,10 @@ pub struct Database {
 
 impl Database {
     pub async fn new(path: &str) -> Result<Self, Error> {
-        let encryption_key = db_encryption_key();
+        Self::open(path, db_encryption_key()).await
+    }
 
+    async fn open(path: &str, encryption_key: Option<String>) -> Result<Self, Error> {
         if path != ":memory:" && encryption_key.is_none() {
             log!(CryptoLog::DbEncryptionDisabled);
         }
@@ -70,9 +72,8 @@ impl Database {
         };
 
         let pool = builder.open().await.map_err(DatabaseError::QueryFailed)?;
-        let key_for_pragmas = encryption_key.clone();
         pool.conn(move |conn| {
-            if let Some(ref key) = key_for_pragmas {
+            if let Some(ref key) = encryption_key {
                 conn.pragma_update(None, "key", key)?;
             }
             conn.execute_batch(
@@ -403,6 +404,11 @@ fn api_key_hmac_root_key(path: &str, encryption_key: Option<&str>) -> Result<Str
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use uuid::Uuid;
+
     use super::*;
     use crate::domain::data_plane::direction::FlowDirection;
     use crate::domain::data_plane::ip_version::IpVersion;
@@ -410,6 +416,21 @@ mod tests {
     use crate::interface::data_plane::acl::AclRepo;
     use crate::interface::identity::auth_repo::UserRepo;
     use crate::interface::system::config_repo::ConfigRepo;
+
+    const LEGACY_FIXTURE: &[u8] = include_bytes!("testdata/sqlcipher_4_10.sqlcipher");
+    const LEGACY_FIXTURE_KEY: &str = "netguardia-fixture-key";
+
+    fn temp_db_path(tag: &str) -> PathBuf {
+        env::temp_dir().join(format!("nguardia-sqlcipher-{tag}-{}.db", Uuid::new_v4()))
+    }
+
+    fn remove_db_files(path: &Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            let _ = fs::remove_file(file);
+        }
+    }
 
     pub async fn test_db() -> Database {
         Database::new(":memory:").await.expect("Failed to create test database")
@@ -479,5 +500,63 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn encrypted_db_reopens_with_same_key_and_rejects_wrong_key() {
+        let path = temp_db_path("reopen");
+        let path_str = path.to_string_lossy().into_owned();
+        let key = "netguardia-test-key".to_string();
+
+        {
+            let db = Database::open(&path_str, Some(key.clone())).await.unwrap();
+            db.set_config_value("persisted", "yes").await.unwrap();
+        }
+
+        let header = fs::read(&path).unwrap();
+        assert!(
+            !header.starts_with(b"SQLite format 3"),
+            "database file is not encrypted"
+        );
+
+        {
+            let db = Database::open(&path_str, Some(key)).await.unwrap();
+            assert_eq!(db.get_config_value("persisted").await.unwrap(), Some("yes".to_string()));
+        }
+
+        let wrong = Database::open(&path_str, Some("wrong-key".to_string())).await;
+        assert!(matches!(wrong, Err(Error::Database(_))));
+
+        let unkeyed = Database::open(&path_str, None).await;
+        assert!(matches!(unkeyed, Err(Error::Database(_))));
+
+        remove_db_files(&path);
+    }
+
+    #[tokio::test]
+    async fn legacy_sqlcipher_fixture_opens_with_current_build() {
+        let path = temp_db_path("legacy");
+        let path_str = path.to_string_lossy().into_owned();
+        fs::write(&path, LEGACY_FIXTURE).unwrap();
+
+        let wrong = Database::open(&path_str, Some("wrong-key".to_string())).await;
+        assert!(matches!(wrong, Err(Error::Database(_))));
+
+        let db = Database::open(&path_str, Some(LEGACY_FIXTURE_KEY.to_string()))
+            .await
+            .unwrap();
+        let value = db
+            .pool
+            .conn(|conn| {
+                conn.query_row("SELECT value FROM fixture WHERE id = 1", [], |row| {
+                    row.get::<_, String>(0)
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, "legacy-row");
+        drop(db);
+
+        remove_db_files(&path);
     }
 }

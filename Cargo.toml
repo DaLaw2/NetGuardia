@@ -37,8 +37,8 @@ actix = "0.13.5"
 actix-web = "4.13.0"
 actix-cors = "0.7.1"
 actix-ws = "0.4.0"
-actix-multipart = "0.7"
-actix-files = "0.6"
+actix-multipart = "0.8"
+actix-files = "0.7"
 zip = "9.0.5"
 
 # Logging / tracing
@@ -63,8 +63,8 @@ sysinfo = "0.39.0"
 maxminddb = "0.28.1"
 ipnetwork = "0.21.1"
 lru = "0.18.0"
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
-async-sqlite = { version = "0.5.7", default-features = false, features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher"] }
+async-sqlite = { version = "0.7", default-features = false, features = ["bundled-sqlcipher"] }
 argon2 = "0.5"
 rand = "0.10.1"
 base64 = "0.22"
