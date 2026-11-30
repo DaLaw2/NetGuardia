@@ -1,4 +1,3 @@
-pub mod access_control;
 pub mod access_control_admin;
 pub mod acl;
 pub mod dns_filter_api;
@@ -10,3 +9,4 @@ pub mod packet_sink;
 pub mod protocol_filter;
 pub mod protocol_filter_repo;
 pub mod rate_limit_api;
+pub mod soar_block;

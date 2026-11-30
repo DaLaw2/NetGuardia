@@ -79,12 +79,3 @@ pub struct ActiveBlockView {
     pub playbook_id: i64,
     pub expires_at: String,
 }
-
-#[derive(Serialize)]
-pub struct PendingUnblock {
-    pub id: i64,
-    pub source_ip: String,
-    pub retry_count: i64,
-    pub exhausted_at: Option<String>,
-    pub last_error: Option<String>,
-}

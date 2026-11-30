@@ -86,7 +86,6 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
     let ttl_scheduler;
     {
         let runtime = system.runtime_mut()?;
-        runtime.response.soar_engine.recover_active_blocks().await?;
         rate_limit_owner_runner = runtime.response.rate_limit_owner_runner.take();
         soar_engine = runtime.response.soar_engine.clone();
         threat_rx = runtime.foundation.channels.threat_tx.subscribe();

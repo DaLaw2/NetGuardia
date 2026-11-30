@@ -145,7 +145,6 @@ mod tests {
     use crate::core::common::config_loader::load_app_config;
     use crate::domain::common::config::constants::{FUSION_AUDIT_ACTION, FUSION_AUDIT_ACTOR};
     use crate::domain::common::system::health::EbpfHealth;
-    use crate::domain::data_plane::ip_version::IpVersion;
     use crate::infrastructure::health::SystemHealth;
 
     async fn test_health(db: &Arc<Database>) -> Arc<dyn HealthQuery> {
@@ -182,9 +181,7 @@ mod tests {
         db.insert_audit_log(FUSION_AUDIT_ACTOR, FUSION_AUDIT_ACTION, &port_scan_detail)
             .await
             .ok();
-        db.commit_soar_block_to_db("1.2.3.4", IpVersion::V4, 1, "2099-01-01 00:00:00")
-            .await
-            .ok();
+        db.insert_soar_block("1.2.3.4", 1, "2099-01-01 00:00:00").await.ok();
 
         let health = test_health(&db).await;
         let aggregator = StatsAggregator::new(

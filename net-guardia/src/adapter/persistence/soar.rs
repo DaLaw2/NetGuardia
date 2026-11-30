@@ -3,13 +3,12 @@ use rusqlite::{Transaction, params};
 
 use super::Database;
 use crate::common::error::database::DatabaseError;
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::response::condition::CreateConditionInput;
 use crate::domain::response::defaults::{DEFAULT_PLAYBOOKS, DefaultPlaybook};
 use crate::interface::error::Error;
 use crate::interface::response::playbook_data::{
-    ActionInput, ActionView, ActiveBlockView, ConditionView, CreatePlaybookInput, ExecutionView, PendingUnblock,
-    PlaybookView, UpdatePlaybookInput,
+    ActionInput, ActionView, ActiveBlockView, ConditionView, CreatePlaybookInput, ExecutionView, PlaybookView,
+    UpdatePlaybookInput,
 };
 use crate::interface::response::soar::{PlaybookRepo, SoarBlockRepo};
 
@@ -364,16 +363,8 @@ impl SoarBlockRepo for Database {
         self.list_expired_soar_blocks().await
     }
 
-    async fn list_pending_unblocks(&self) -> Result<Vec<PendingUnblock>, Error> {
-        self.list_pending_unblocks().await
-    }
-
     async fn list_soar_executions(&self, limit: i64) -> Result<Vec<ExecutionView>, Error> {
         self.list_soar_executions(limit).await
-    }
-
-    async fn insert_pending_unblock(&self, source_ip: &str) -> Result<i64, Error> {
-        self.insert_pending_unblock(source_ip).await
     }
 
     async fn insert_soar_execution(
@@ -384,43 +375,6 @@ impl SoarBlockRepo for Database {
         actions_json: &str,
     ) -> Result<i64, Error> {
         self.insert_soar_execution(playbook_id, source_ip, trigger_event, actions_json)
-            .await
-    }
-
-    async fn mark_soar_block_unblocked(&self, id: i64) -> Result<(), Error> {
-        self.mark_soar_block_unblocked(id).await
-    }
-
-    async fn increment_pending_unblock_retry(&self, id: i64) -> Result<(), Error> {
-        self.increment_pending_unblock_retry(id).await
-    }
-
-    async fn mark_pending_unblock_exhausted(&self, id: i64, last_error: &str) -> Result<(), Error> {
-        self.mark_pending_unblock_exhausted(id, last_error).await
-    }
-
-    async fn delete_pending_unblock(&self, id: i64) -> Result<(), Error> {
-        self.delete_pending_unblock(id).await
-    }
-
-    async fn commit_soar_block_to_db(
-        &self,
-        source_ip: &str,
-        ip_version: IpVersion,
-        playbook_id: i64,
-        expires_at: &str,
-    ) -> Result<i64, Error> {
-        self.commit_soar_block_to_db(source_ip, ip_version, playbook_id, expires_at)
-            .await
-    }
-
-    async fn commit_soar_unblock_to_db(
-        &self,
-        soar_block_id: i64,
-        ip_version: IpVersion,
-        source_ip: &str,
-    ) -> Result<(), Error> {
-        self.commit_soar_unblock_to_db(soar_block_id, ip_version, source_ip)
             .await
     }
 }

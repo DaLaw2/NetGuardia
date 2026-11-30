@@ -64,9 +64,6 @@ traceable! {
         #[error("Failed to clean up ACL rule after unblock: {err}")]
         AclCleanupFailed => tracing::Level::WARN,
 
-        #[error("Failed to queue pending unblock for IP {source_ip}: {err}")]
-        PendingUnblockQueueFailed { source_ip: String } => tracing::Level::ERROR,
-
         #[no_source]
         #[error("Unknown SOAR condition type: {condition_type}")]
         UnknownConditionType { condition_type: String } => tracing::Level::WARN,

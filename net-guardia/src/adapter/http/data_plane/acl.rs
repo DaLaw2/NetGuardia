@@ -1,9 +1,9 @@
-use std::net::{SocketAddrV4, SocketAddrV6};
+use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use actix_web::{HttpResponse, Responder, Scope, web};
 use serde::Deserialize;
 
-use crate::adapter::http::helpers::{bad_request, internal_error, ok_or_error};
+use crate::adapter::http::helpers::{bad_request, conflict, internal_error, not_found};
 use crate::core::data_plane::acl_service::AclService;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::error::EbpfError;
@@ -46,7 +46,10 @@ async fn add_ipv4_list(
     acl: web::Data<AclService>,
 ) -> impl Responder {
     let (direction, list_type) = path.into_inner();
-    ok_or_error(acl.add_ipv4(direction, list_type, address.into_inner()).await)
+    acl_write_response(
+        acl.add_rule(direction, list_type, SocketAddr::V4(address.into_inner()))
+            .await,
+    )
 }
 
 async fn add_ipv6_list(
@@ -55,7 +58,10 @@ async fn add_ipv6_list(
     acl: web::Data<AclService>,
 ) -> impl Responder {
     let (direction, list_type) = path.into_inner();
-    ok_or_error(acl.add_ipv6(direction, list_type, address.into_inner()).await)
+    acl_write_response(
+        acl.add_rule(direction, list_type, SocketAddr::V6(address.into_inner()))
+            .await,
+    )
 }
 
 async fn remove_ipv4_list(
@@ -64,7 +70,10 @@ async fn remove_ipv4_list(
     acl: web::Data<AclService>,
 ) -> impl Responder {
     let (direction, list_type) = path.into_inner();
-    ok_or_error(acl.remove_ipv4(direction, list_type, address.into_inner()).await)
+    acl_write_response(
+        acl.remove_rule(direction, list_type, SocketAddr::V4(address.into_inner()))
+            .await,
+    )
 }
 
 async fn remove_ipv6_list(
@@ -73,7 +82,10 @@ async fn remove_ipv6_list(
     acl: web::Data<AclService>,
 ) -> impl Responder {
     let (direction, list_type) = path.into_inner();
-    ok_or_error(acl.remove_ipv6(direction, list_type, address.into_inner()).await)
+    acl_write_response(
+        acl.remove_rule(direction, list_type, SocketAddr::V6(address.into_inner()))
+            .await,
+    )
 }
 
 async fn get_geo_blocked(acl: web::Data<AclService>) -> impl Responder {
@@ -102,6 +114,19 @@ async fn unblock_geo_countries(body: web::Json<CountryCodesRequest>, acl: web::D
     }
 }
 
+fn acl_write_response(result: Result<(), Error>) -> HttpResponse {
+    match result {
+        Ok(()) => HttpResponse::Ok().finish(),
+        Err(error @ Error::Ebpf(EbpfError::AclRuleNotFound)) => not_found(error),
+        Err(
+            error @ Error::Ebpf(
+                EbpfError::AclMapFull { .. } | EbpfError::AclOperatorQuotaExceeded { .. } | EbpfError::RuleReachLimit,
+            ),
+        ) => conflict(error),
+        Err(error) => internal_error(error),
+    }
+}
+
 fn geo_block_error(error: Error) -> HttpResponse {
     match &error {
         Error::Ebpf(EbpfError::InvalidCountryCode { .. }) => bad_request(error),
@@ -125,5 +150,19 @@ mod tests {
         );
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn acl_capacity_errors_are_conflicts() {
+        let response = acl_write_response(Err(EbpfError::AclMapFull { max: 128 }.into()));
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn missing_acl_rule_is_not_found() {
+        let response = acl_write_response(Err(EbpfError::AclRuleNotFound.into()));
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

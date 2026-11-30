@@ -3,7 +3,6 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use macros::log;
 
-use crate::adapter::access_control::AccessControlAdapter;
 use crate::adapter::geoip::GeoIpService;
 use crate::adapter::notification::smtp::SmtpClientFactory;
 use crate::adapter::telegram::{TelegramAdapter, TelegramAdapterFactory};
@@ -12,6 +11,7 @@ use crate::common::log::data_plane::DataPlaneLog;
 use crate::common::log::notification::NotificationLog;
 use crate::core::common::config_service::ConfigService;
 use crate::core::common::notification_service::NotificationService;
+use crate::core::data_plane::acl_policy::AclPolicyOwner;
 use crate::core::data_plane::acl_service::AclService;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
 use crate::core::data_plane::protocol_filter_service::ProtocolFilterService;
@@ -22,7 +22,6 @@ use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
 use crate::core::response::scheduler::TtlScheduler;
 use crate::domain::common::config::AppConfig;
 use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime, IdentityRuntime, ResponseRuntime};
-use crate::interface::data_plane::access_control::AccessControlPort;
 use crate::interface::data_plane::access_control_admin::AccessControlAdminPort;
 use crate::interface::data_plane::acl::AclRepo;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
@@ -33,6 +32,7 @@ use crate::interface::data_plane::geo_block_api::GeoBlockPort;
 use crate::interface::data_plane::protocol_filter::{HttpFilterPort, SshFilterPort};
 use crate::interface::data_plane::protocol_filter_repo::ProtocolFilterRepo;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
+use crate::interface::data_plane::soar_block::SoarBlockPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
@@ -48,9 +48,13 @@ pub async fn build_response(
 ) -> Result<ResponseRuntime, Error> {
     let alert_notifier = build_alert_notifier(foundation);
     let geoip = build_geoip(&foundation.app_config);
-    let access_control_port: Arc<dyn AccessControlPort> = Arc::new(AccessControlAdapter::new(
-        data_plane.ebpf_services.access_control.clone(),
+    let access_control_admin: Arc<dyn AccessControlAdminPort> = data_plane.ebpf_services.access_control.clone();
+    let acl_policy = Arc::new(AclPolicyOwner::new(
+        foundation.database.clone() as Arc<dyn AclRepo>,
+        access_control_admin,
+        foundation.app_config.clone(),
     ));
+    let soar_block_port: Arc<dyn SoarBlockPort> = acl_policy.clone();
     let email_sender_factory: Arc<dyn EmailSenderFactory> = Arc::new(SmtpClientFactory);
     let webhook_sender = Arc::new(ReqwestWebhookSender);
     let rate_limit_port: Arc<dyn RateLimitPort> = data_plane.ebpf_services.rate_limit.clone();
@@ -61,7 +65,7 @@ pub async fn build_response(
         SoarEngine::new(SoarEngineDeps {
             db: foundation.database.clone() as Arc<dyn SoarControlRepo>,
             config: foundation.app_config.clone(),
-            access_control: access_control_port.clone(),
+            soar_blocks: soar_block_port.clone(),
             alert_notifier: alert_notifier.clone(),
             geoip: geoip.clone(),
             rate_limit: Some(rate_limit_owner),
@@ -74,15 +78,13 @@ pub async fn build_response(
     );
     let ttl_scheduler = TtlScheduler::new(
         foundation.database.clone() as Arc<dyn SoarControlRepo>,
-        access_control_port.clone(),
+        soar_block_port.clone(),
         soar_engine.clone(),
     );
-    let access_control_admin: Arc<dyn AccessControlAdminPort> = data_plane.ebpf_services.access_control.clone();
     let geo_block_port: Arc<dyn GeoBlockPort> = data_plane.ebpf_services.geo_block.clone();
     let acl_service = Arc::new(AclService::new(
-        foundation.database.clone() as Arc<dyn AclRepo>,
+        acl_policy,
         foundation.database.clone() as Arc<dyn GeoEnforcementPort>,
-        access_control_admin,
         geo_block_port,
     ));
     let dns_filter_service = Arc::new(DnsFilterService::new(
@@ -104,7 +106,7 @@ pub async fn build_response(
     let playbook_service = Arc::new(PlaybookService::new(
         foundation.database.clone() as Arc<dyn SoarControlRepo>,
         soar_engine.clone(),
-        access_control_port,
+        soar_block_port,
     ));
     let config_service = Arc::new(
         ConfigService::new(

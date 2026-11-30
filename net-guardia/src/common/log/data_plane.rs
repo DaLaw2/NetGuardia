@@ -15,8 +15,8 @@ loggable! {
         #[error("Restored {count} rate limit settings from database")]
         RateLimitsRestored { count: usize } => tracing::Level::INFO,
 
-        #[error("Restored {count} ACL rules from database")]
-        AclRulesRestored { count: usize } => tracing::Level::INFO,
+        #[error("Restored {count} ACL entries from database")]
+        AclEntriesRestored { count: usize } => tracing::Level::INFO,
 
         #[error("GeoIP database not available: {reason}. Country lookups disabled.")]
         GeoIpUnavailable { reason: String } => tracing::Level::WARN,
@@ -48,13 +48,16 @@ loggable! {
         #[error("Failed to roll back rate limit '{key}': {error}")]
         RateLimitRollbackFailed { key: String, error: String } => tracing::Level::ERROR,
 
-        #[error("Failed to parse IPv4 address '{address}': {error}")]
-        AclIpv4ParseFailed { address: String, error: String } => tracing::Level::WARN,
+        #[error("Failed to parse ACL address '{address}': {error}")]
+        AclAddressParseFailed { address: String, error: String } => tracing::Level::WARN,
 
-        #[error("Failed to parse IPv6 address '{address}': {error}")]
-        AclIpv6ParseFailed { address: String, error: String } => tracing::Level::WARN,
+        #[error("Failed to load ACL policy from database: {error}")]
+        AclPolicyLoadFailed { error: String } => tracing::Level::ERROR,
 
-        #[error("Failed to restore ACL rule ({direction} {list_type} {address}:{port}): {error}")]
-        AclRuleRestoreFailed { direction: String, list_type: String, address: String, port: u16, error: String } => tracing::Level::WARN,
+        #[error("Failed to restore ACL entry ({key}): {error}")]
+        AclEntryRestoreFailed { key: String, error: String } => tracing::Level::WARN,
+
+        #[error("ACL entry ({key}) diverged from the database after a failed rollback: {error}; it is rebuilt from the database on next start")]
+        AclProjectionDiverged { key: String, error: String } => tracing::Level::ERROR,
     }
 }

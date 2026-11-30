@@ -75,6 +75,18 @@ traceable! {
         RuleReachLimit => tracing::Level::ERROR,
 
         #[no_source]
+        #[error("ACL rule does not exist")]
+        AclRuleNotFound => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("ACL map is full ({max} entries)")]
+        AclMapFull { max: usize } => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Operator ACL entries in this map are limited to {limit}; {reserved} slots are reserved for SOAR auto-blocks (soar.max_auto_block_cap)")]
+        AclOperatorQuotaExceeded { limit: usize, reserved: usize } => tracing::Level::WARN,
+
+        #[no_source]
         #[error("Fill queue initialization failed")]
         FillQueueInitFailed => tracing::Level::ERROR,
 

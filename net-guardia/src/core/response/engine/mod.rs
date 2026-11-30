@@ -6,7 +6,7 @@ use arc_swap::ArcSwap;
 use crate::core::response::matcher::PlaybookMatcher;
 use crate::core::response::rate_limit_owner::RateLimitOwnerHandle;
 use crate::domain::common::config::AppConfig;
-use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::data_plane::soar_block::SoarBlockPort;
 use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
@@ -21,7 +21,7 @@ mod playbook;
 
 pub struct SoarEngine {
     pub db: Arc<dyn SoarControlRepo>,
-    pub access_control: Arc<dyn AccessControlPort>,
+    pub soar_blocks: Arc<dyn SoarBlockPort>,
     pub matcher: PlaybookMatcher,
     pub alert_notifier: Option<Arc<dyn AlertNotifier>>,
     pub geoip: Option<Arc<dyn GeoLookup>>,
@@ -35,7 +35,7 @@ pub struct SoarEngine {
 pub struct SoarEngineDeps {
     pub db: Arc<dyn SoarControlRepo>,
     pub config: Arc<ArcSwap<AppConfig>>,
-    pub access_control: Arc<dyn AccessControlPort>,
+    pub soar_blocks: Arc<dyn SoarBlockPort>,
     pub alert_notifier: Option<Arc<dyn AlertNotifier>>,
     pub geoip: Option<Arc<dyn GeoLookup>>,
     pub rate_limit: Option<RateLimitOwnerHandle>,
@@ -50,7 +50,7 @@ impl SoarEngine {
         let SoarEngineDeps {
             db,
             config,
-            access_control,
+            soar_blocks,
             alert_notifier,
             geoip,
             rate_limit,
@@ -67,7 +67,7 @@ impl SoarEngine {
         let matcher = PlaybookMatcher::new(config, freq_max_keys, freq_max_events_per_key, freq_retention_secs);
         let engine = Self {
             db,
-            access_control,
+            soar_blocks,
             matcher,
             alert_notifier,
             geoip,
