@@ -78,10 +78,7 @@ impl TelegramAdapter {
 
     fn check_rate_limit(&self) -> bool {
         let max_messages = self.rate_limit_max_messages();
-        if max_messages == 0 {
-            return false;
-        }
-        let window_secs = self.rate_limit_window_secs().max(1);
+        let window_secs = self.rate_limit_window_secs();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
