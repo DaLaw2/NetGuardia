@@ -1,5 +1,6 @@
 pub mod acl_rule;
 pub mod direction;
+pub mod dns_blacklist;
 pub mod drop_event;
 pub mod error;
 pub mod flow_stats;

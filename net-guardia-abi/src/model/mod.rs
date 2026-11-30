@@ -1,4 +1,4 @@
-pub mod dns_name;
+pub mod dns_suffix;
 pub mod drop_event;
 pub mod empty;
 pub mod flow_stats;

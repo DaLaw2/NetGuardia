@@ -69,7 +69,8 @@ pub async fn start_data_plane(system: &mut System) -> Result<(), SystemError> {
         )
     };
 
-    match ebpf_services.run(packet_sink).await {
+    system.lifecycle.register_all(ebpf_services.start_drop_consumers());
+    match ebpf_services.run_xsk(packet_sink).await {
         Ok(workers) => system.lifecycle.register_all(workers),
         Err(err) => {
             log!(SystemLog::XskBringupFailed(err.to_string()));

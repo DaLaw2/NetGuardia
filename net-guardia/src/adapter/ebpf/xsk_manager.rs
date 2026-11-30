@@ -13,14 +13,12 @@ use aya::Ebpf;
 use aya::maps::{MapData, XskMap};
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
 use macros::log;
-use net_guardia_abi::define::drop_reason::DROP_REASON_DNS_BLACKLIST;
 use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use parking_lot::Mutex;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use xsk_rs::config::{BindFlags, FrameSize, Interface, LibxdpFlags, QueueSize, SocketConfig, UmemConfig};
 use xsk_rs::{CompQueue, FillQueue, FrameDesc, RxQueue, Socket, TxQueue, Umem};
 
-use crate::adapter::ebpf::drop_monitor::DropMonitor;
 use crate::adapter::ebpf::frame_mirror::FrameMirror;
 use crate::common::error::system::SystemError;
 use crate::common::worker::Worker;
@@ -30,7 +28,6 @@ use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
 use crate::domain::data_plane::packet_parser::parse_packet_at;
-use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 use crate::interface::data_plane::packet_sink::{PacketLane, PacketSink};
 use crate::interface::error::Error;
 
@@ -107,13 +104,7 @@ impl XskManager {
     /// directions land on different queues is still tracked whole.
     /// Every worker started is pushed onto `workers` before the next step can fail, so a caller
     /// that gets `Err` can stop and join exactly what was already running.
-    pub fn run(
-        &self,
-        sink: Option<Arc<dyn PacketSink>>,
-        dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-        drop_monitor: Option<Arc<DropMonitor>>,
-        workers: &mut Vec<Worker>,
-    ) -> Result<(), Error> {
+    pub fn run(&self, sink: Option<Arc<dyn PacketSink>>, workers: &mut Vec<Worker>) -> Result<(), Error> {
         if self.ingress_xsk_map.lock().is_none() || self.egress_xsk_map.lock().is_none() {
             return Ok(());
         }
@@ -135,8 +126,6 @@ impl XskManager {
                 &network.ingress_ifname,
                 Direction::Ingress,
                 sink.as_ref().map(|sink| sink.open_lane()),
-                dns_filter.clone(),
-                drop_monitor.clone(),
             )?;
             pair.mirror = Some(mirror.clone());
             self.register(&self.ingress_xsk_map, queue_id, &pair)?;
@@ -152,8 +141,6 @@ impl XskManager {
                 &network.egress_ifname,
                 Direction::Egress,
                 sink.as_ref().map(|sink| sink.open_lane()),
-                None,
-                drop_monitor.clone(),
             )?;
             pair.mirror = Some(mirror.clone());
             self.register(&self.egress_xsk_map, queue_id, &pair)?;
@@ -202,8 +189,6 @@ pub struct XskPair {
     rx: RxQueue,
     frame_pool: Vec<FrameDesc>,
     flow_lane: Option<Box<dyn PacketLane>>,
-    dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-    drop_monitor: Option<Arc<DropMonitor>>,
     mirror: Option<Arc<FrameMirror>>,
     packet_buffer_size: usize,
     buffer_pool_capacity: usize,
@@ -221,8 +206,6 @@ impl XskPair {
         rx_ifname: &str,
         direction: Direction,
         flow_lane: Option<Box<dyn PacketLane>>,
-        dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-        drop_monitor: Option<Arc<DropMonitor>>,
     ) -> Result<Self, Error> {
         let ifname_field = match direction {
             Direction::Ingress => "ebpf.ingress_ifname",
@@ -289,8 +272,6 @@ impl XskPair {
             rx,
             frame_pool: pool_frames,
             flow_lane,
-            dns_filter,
-            drop_monitor,
             mirror: None,
             packet_buffer_size: config.packet_buffer_size,
             buffer_pool_capacity: config.buffer_pool_capacity,
@@ -406,14 +387,6 @@ impl XskPair {
                 }
 
                 let raw = &contents[..packet_len];
-                if let Some(ref dns) = self.dns_filter
-                    && dns.is_query_blacklisted(raw)
-                {
-                    if let Some(ref monitor) = self.drop_monitor {
-                        monitor.record_drop_count(DROP_REASON_DNS_BLACKLIST);
-                    }
-                    continue;
-                }
                 if let Some(ref lane) = self.flow_lane
                     && let Some((packet_info, _)) = parse_packet_at(raw, timestamp_us)
                 {

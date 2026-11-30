@@ -6,6 +6,7 @@ use macros::log;
 
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::common::config::AppConfig;
+use crate::domain::data_plane::dns_blacklist::canonical_domain;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
@@ -93,7 +94,7 @@ impl DnsFilterService {
         let mut seen = HashSet::new();
         let mut normalized = Vec::new();
         for domain in domains {
-            let domain = canonical_dns_domain(domain);
+            let domain = canonical_domain(domain);
             self.dns_filter.validate_domain(&domain)?;
             if seen.insert(domain.clone()) {
                 normalized.push(domain);
@@ -119,10 +120,6 @@ impl DnsFilterService {
     }
 }
 
-fn canonical_dns_domain(domain: &str) -> String {
-    domain.trim().trim_end_matches('.').to_lowercase()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -133,7 +130,7 @@ mod tests {
     use crate::adapter::persistence::Database;
     use crate::common::error::database::DatabaseError;
     use crate::core::common::config_loader::load_app_config;
-    use crate::core::data_plane::dns_filter::DnsFilter;
+    use crate::domain::data_plane::dns_blacklist::blacklist_key;
 
     struct FailingDnsRepo {
         fail_insert: bool,
@@ -174,6 +171,37 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct MemoryDnsFilter {
+        domains: Mutex<Vec<String>>,
+    }
+
+    impl DnsFilterPort for MemoryDnsFilter {
+        fn list_domains(&self) -> Vec<String> {
+            self.domains.lock().unwrap().clone()
+        }
+
+        fn validate_domain(&self, domain: &str) -> Result<(), Error> {
+            blacklist_key(domain)?;
+            Ok(())
+        }
+
+        fn add_domain(&self, domain: &str) -> Result<(), Error> {
+            self.validate_domain(domain)?;
+            let mut domains = self.domains.lock().unwrap();
+            if !domains.iter().any(|listed| listed == domain) {
+                domains.push(domain.to_string());
+            }
+            Ok(())
+        }
+
+        fn remove_domain(&self, domain: &str) -> Result<(), Error> {
+            self.validate_domain(domain)?;
+            self.domains.lock().unwrap().retain(|listed| listed != domain);
+            Ok(())
+        }
+    }
+
     async fn test_config() -> Arc<ArcSwap<AppConfig>> {
         let db = Database::new(":memory:").await.expect("test db");
         Arc::new(ArcSwap::from_pointee(load_app_config(&db).await.expect("test config")))
@@ -187,7 +215,7 @@ mod tests {
 
     #[tokio::test]
     async fn add_domains_rolls_back_runtime_when_db_batch_fails() {
-        let filter = Arc::new(DnsFilter::new());
+        let filter = Arc::new(MemoryDnsFilter::default());
         let service = DnsFilterService::new(
             Arc::new(FailingDnsRepo::new(true, false)),
             filter.clone(),
@@ -202,7 +230,7 @@ mod tests {
 
     #[tokio::test]
     async fn remove_domains_restores_runtime_when_db_batch_fails() {
-        let filter = Arc::new(DnsFilter::new());
+        let filter = Arc::new(MemoryDnsFilter::default());
         filter.add_domain("example.com").unwrap();
         let service = DnsFilterService::new(
             Arc::new(FailingDnsRepo::new(false, true)),
@@ -218,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn remove_domains_rejects_batches_over_configured_limit() {
-        let filter = Arc::new(DnsFilter::new());
+        let filter = Arc::new(MemoryDnsFilter::default());
         filter.add_domain("example.com").unwrap();
         filter.add_domain("example.net").unwrap();
         let service = DnsFilterService::new(
@@ -242,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn add_domains_persists_canonical_domains_once() {
         let repo = Arc::new(FailingDnsRepo::new(false, false));
-        let filter = Arc::new(DnsFilter::new());
+        let filter = Arc::new(MemoryDnsFilter::default());
         let service = DnsFilterService::new(repo.clone(), filter.clone(), test_config().await);
 
         let count = service
@@ -267,7 +295,7 @@ mod tests {
     async fn remove_domains_deletes_canonical_persisted_domain() {
         let repo = Arc::new(FailingDnsRepo::new(false, false));
         repo.domains.lock().expect("test lock").push("example.com".to_string());
-        let filter = Arc::new(DnsFilter::new());
+        let filter = Arc::new(MemoryDnsFilter::default());
         filter.add_domain("example.com").unwrap();
         let service = DnsFilterService::new(repo.clone(), filter.clone(), test_config().await);
 
