@@ -12,10 +12,8 @@ impl Database {
     pub async fn validate_api_key(&self, key_hash: &str) -> Result<Option<Claims>, Error> {
         let digest = key_hash.to_string();
         self.pool
-            .conn_mut_and_then(move |conn| {
-                let tx = conn.transaction()?;
-
-                let result = tx.query_row(
+            .conn_and_then(move |conn| {
+                let result = conn.query_row(
                     "SELECT id, name, permission_level FROM api_keys WHERE key_hash = ?1",
                     params![digest],
                     |row| {
@@ -29,11 +27,10 @@ impl Database {
 
                 match result {
                     Ok((id, name, level)) => {
-                        tx.execute(
+                        conn.execute(
                             "UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?1",
                             params![id],
                         )?;
-                        tx.commit()?;
 
                         let perm_level = PermissionLevel::from_str(&level).ok_or_else(|| {
                             DatabaseError::PersistedValueInvalid("api_keys", "permission_level", level.clone())
