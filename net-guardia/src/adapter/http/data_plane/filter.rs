@@ -72,8 +72,7 @@ fn dns_filter_error(error: Error) -> HttpResponse {
         Error::Ebpf(
             EbpfError::InvalidDnsDomain { .. }
             | EbpfError::DnsLabelOutOfRange { .. }
-            | EbpfError::DnsDomainTooLong { .. }
-            | EbpfError::TooManyDnsDomains { .. },
+            | EbpfError::DnsDomainTooLong { .. },
         ) => bad_request(error),
         _ => internal_error(error),
     }
@@ -266,7 +265,12 @@ mod tests {
 
     #[test]
     fn dns_filter_validation_errors_are_bad_requests() {
-        let response = dns_filter_error(EbpfError::TooManyDnsDomains { max: 1 }.into());
+        let response = dns_filter_error(
+            EbpfError::InvalidDnsDomain {
+                message: "bad".to_string(),
+            }
+            .into(),
+        );
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }

@@ -85,7 +85,6 @@ pub async fn build_response(
     let dns_filter_service = Arc::new(DnsFilterService::new(
         foundation.database.clone() as Arc<dyn DnsEnforcementPort>,
         dns_filter_port,
-        foundation.app_config.clone(),
     ));
     let rate_limit_service = Arc::new(RateLimitService::new(
         foundation.database.clone() as Arc<dyn RateLimitWritePort>,
