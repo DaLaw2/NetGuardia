@@ -7,11 +7,13 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::filter::Directive;
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::fmt;
+use tracing_subscriber::layer::Identity;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{Layer, filter, reload};
+use tracing_subscriber::{Layer, Registry, filter, reload};
 
 use crate::common::error::io::IOError;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::AppConfig;
 use crate::infrastructure::log_buffer::{LogBuffer, LogBufferLayer};
 use crate::interface::error::Error;
@@ -22,19 +24,20 @@ pub trait FilterControl: Send + Sync {
     fn current_filter(&self) -> String;
 }
 
+/// File and live-buffer sinks. They need the DB-backed config, so they are swapped in after the
+/// database opens; until then events go to stdout only.
+type ConfiguredSinks = Box<dyn Layer<Registry> + Send + Sync>;
+
 pub struct Logger {
     filter_handle: Box<dyn FilterControl>,
+    sink_handle: reload::Handle<ConfiguredSinks, Registry>,
     preserved_directives: Vec<String>,
 }
 
 impl Logger {
-    pub fn initialize(config: &AppConfig) -> Result<(Self, LogBuffer), Error> {
-        let observability = &config.observability;
-        let log_directory = &config.system.log_dir;
-        fs::create_dir_all(log_directory).map_err(|err| IOError::CreateDirectoryFailed(log_directory.clone(), err))?;
-
-        let file_appender = RollingFileAppender::new(Rotation::DAILY, log_directory, "NetGuardia");
-
+    /// Installs the global subscriber before anything else runs, so startup diagnostics (missing
+    /// keys, database open failures) are not lost. Level comes from `RUST_LOG` until `configure`.
+    pub fn install() -> Self {
         let stdout_layer = fmt::layer()
             .with_file(true)
             .with_line_number(true)
@@ -42,6 +45,36 @@ impl Logger {
             .with_target(false)
             .with_ansi(true);
 
+        let level: Level = env::var("RUST_LOG")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(Level::INFO);
+        let preserved = preserved_directives();
+        let filter = Self::apply_directives(EnvFilter::new(level.to_string()), &preserved);
+        let (filter_layer, reload_handle) = reload::Layer::new(filter);
+        let (sink_layer, sink_handle) = reload::Layer::new(Box::new(Identity::new()) as ConfiguredSinks);
+
+        tracing_subscriber::registry()
+            .with(sink_layer)
+            .with(filter_layer)
+            .with(stdout_layer)
+            .init();
+
+        Self {
+            filter_handle: Box::new(reload_handle),
+            sink_handle,
+            preserved_directives: preserved,
+        }
+    }
+
+    /// Applies the DB-backed logging config: adds the rolling file and live-log sinks and, when
+    /// configured, overrides the level.
+    pub fn configure(&self, config: &AppConfig) -> Result<LogBuffer, Error> {
+        let observability = &config.observability;
+        let log_directory = &config.system.log_dir;
+        fs::create_dir_all(log_directory).map_err(|err| IOError::CreateDirectoryFailed(log_directory.clone(), err))?;
+
+        let file_appender = RollingFileAppender::new(Rotation::DAILY, log_directory, "NetGuardia");
         let file_layer = fmt::layer()
             .with_file(false)
             .with_line_number(false)
@@ -49,48 +82,19 @@ impl Logger {
             .with_target(true)
             .with_ansi(false)
             .with_writer(file_appender);
-
-        let level: Level = observability
-            .log_level
-            .parse()
-            .ok()
-            .or_else(|| env::var("RUST_LOG").ok().and_then(|s| s.parse().ok()))
-            .unwrap_or(Level::INFO);
-
-        let mut preserved: Vec<String> = env::var("RUST_LOG")
-            .ok()
-            .map(|raw| {
-                raw.split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|d| !d.is_empty() && d.contains('='))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !preserved.iter().any(|d| d == "maxminddb=warn") {
-            preserved.push("maxminddb=warn".to_string());
-        }
-
-        let mut filter = EnvFilter::new(level.to_string());
-        filter = Self::apply_directives(filter, &preserved);
-        let (filter_layer, reload_handle) = reload::Layer::new(filter);
-
         let (log_buffer_layer, log_buffer) = LogBufferLayer::new(
             observability.log_buffer_capacity,
             observability.log_buffer_max_message_bytes,
         );
+        self.sink_handle
+            .reload(Box::new(file_layer.and_then(log_buffer_layer)) as ConfiguredSinks)
+            .map_err(SystemError::UnexpectedError)?;
 
-        tracing_subscriber::registry()
-            .with(filter_layer)
-            .with(stdout_layer)
-            .with(file_layer)
-            .with(log_buffer_layer)
-            .init();
-
-        let logger = Self {
-            filter_handle: Box::new(reload_handle),
-            preserved_directives: preserved,
-        };
-        Ok((logger, log_buffer))
+        if observability.log_level.parse::<Level>().is_ok() {
+            self.set_level(&observability.log_level)
+                .map_err(SystemError::UnexpectedError)?;
+        }
+        Ok(log_buffer)
     }
 
     pub fn initialize_cli() -> Result<(), Error> {
@@ -167,6 +171,22 @@ impl<L> FilterControl for reload::Handle<EnvFilter, L> {
         self.with_current(|f| f.to_string())
             .unwrap_or_else(|_| "unknown".to_string())
     }
+}
+
+fn preserved_directives() -> Vec<String> {
+    let mut preserved: Vec<String> = env::var("RUST_LOG")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|d| !d.is_empty() && d.contains('='))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !preserved.iter().any(|d| d == "maxminddb=warn") {
+        preserved.push("maxminddb=warn".to_string());
+    }
+    preserved
 }
 
 fn extract_main_level(raw: &str) -> String {

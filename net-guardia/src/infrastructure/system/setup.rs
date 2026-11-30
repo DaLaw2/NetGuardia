@@ -49,7 +49,7 @@ pub async fn is_setup_complete(database: &Arc<Database>) -> Result<bool, Error> 
         .unwrap_or(false))
 }
 
-pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32]) -> Result<(), Error> {
+pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32], port: u16) -> Result<(), Error> {
     log!(SystemLog::SetupMode);
 
     let setup_complete_flag = SetupCompleteFlag::new(false);
@@ -81,7 +81,7 @@ pub async fn run_setup_wizard(database: &Arc<Database>, api_key_hmac: [u8; 32]) 
         api_key_hasher,
         setup_complete: setup_complete_flag.clone(),
         setup_token: SetupToken::new(setup_token_raw),
-        port: 8080,
+        port,
     };
     let handle = http_server::start_setup_server(params)?;
 

@@ -7,13 +7,12 @@ pub mod rate_limit;
 pub mod xsk_manager;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::maps::{MapData, RingBuf};
-use crossbeam::queue::SegQueue;
 use parking_lot::Mutex;
-use tokio::sync::oneshot;
 
 use crate::adapter::ebpf::access_control::AccessControl;
 use crate::adapter::ebpf::drop_monitor::DropMonitor;
@@ -21,11 +20,14 @@ use crate::adapter::ebpf::geo_block::GeoBlock;
 use crate::adapter::ebpf::protocol_filter::ProtocolFilter;
 use crate::adapter::ebpf::rate_limit::RateLimitConfig;
 use crate::adapter::ebpf::xsk_manager::XskManager;
+use crate::common::worker::{Worker, stop_all};
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 use crate::interface::data_plane::packet_sink::PacketSink;
 use crate::interface::error::Error;
+
+const ROLLBACK_DEADLINE: Duration = Duration::from_secs(5);
 
 pub struct EbpfServices {
     pub xsk_manager: Arc<XskManager>,
@@ -36,7 +38,6 @@ pub struct EbpfServices {
     pub rate_limit: Arc<RateLimitConfig>,
     pub drop_monitor: Arc<DropMonitor>,
     drop_ring_buf: Mutex<Option<RingBuf<MapData>>>,
-    pub shutdowns: SegQueue<oneshot::Sender<()>>,
 }
 
 impl EbpfServices {
@@ -65,7 +66,6 @@ impl EbpfServices {
             rate_limit: Arc::new(rate_limit),
             drop_monitor,
             drop_ring_buf: Mutex::new(Some(drop_ring_buf)),
-            shutdowns: SegQueue::new(),
         })
     }
 
@@ -79,32 +79,28 @@ impl EbpfServices {
             rate_limit: Arc::new(RateLimitConfig::unavailable()),
             drop_monitor: Arc::new(DropMonitor::new(app_config.load().observability.drop_channel_capacity)),
             drop_ring_buf: Mutex::new(None),
-            shutdowns: SegQueue::new(),
         }
     }
 
-    pub async fn run(self: Arc<Self>, packet_sink: Arc<dyn PacketSink>) -> Result<(), Error> {
-        let xsk_manager = self.xsk_manager.clone();
-        let dns = self.dns_query_filter.clone();
-        xsk_manager.run(
+    /// Starts the AF_XDP queues and the drop-event consumer. Bring-up is all-or-nothing: if any
+    /// queue fails, the workers already started are stopped and joined before the error returns.
+    pub async fn run(&self, packet_sink: Arc<dyn PacketSink>) -> Result<Vec<Worker>, Error> {
+        let mut workers = Vec::new();
+        if let Err(err) = self.xsk_manager.run(
             Some(packet_sink),
-            Some(dns),
+            Some(self.dns_query_filter.clone()),
             Some(self.drop_monitor.clone()),
-            &self.shutdowns,
-        )?;
+            &mut workers,
+        ) {
+            stop_all(workers, ROLLBACK_DEADLINE).await;
+            return Err(err);
+        }
 
         let ring_buf = self.drop_ring_buf.lock().take();
         if let Some(ring_buf) = ring_buf {
-            let shutdown = drop_monitor::start_consumer(ring_buf, self.drop_monitor.clone()).await;
-            self.shutdowns.push(shutdown);
+            workers.push(drop_monitor::start_consumer(ring_buf, self.drop_monitor.clone()));
         }
 
-        Ok(())
-    }
-
-    pub fn terminate(self: Arc<Self>) {
-        while let Some(shutdown) = self.shutdowns.pop() {
-            let _ = shutdown.send(());
-        }
+        Ok(workers)
     }
 }

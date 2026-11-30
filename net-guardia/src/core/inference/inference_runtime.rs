@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use arc_swap::ArcSwap;
-use crossbeam::queue::SegQueue;
 use macros::log;
 use tokio::sync::oneshot;
 
+use crate::common::worker::Worker;
 use crate::core::detection::metrics::FusionMetrics;
 use crate::core::inference::alert::MLAlert;
 use crate::core::inference::connection_feed::ConnectionFeed;
@@ -17,6 +17,7 @@ use crate::core::inference::model_adapter::ModelSourceState;
 use crate::core::inference::model_loader::build_adapter;
 use crate::core::inference::runner::Inference;
 use crate::domain::common::config::AppConfig;
+use crate::domain::detection::error::MLError;
 use crate::domain::detection::flow_tracker::FlowLimits;
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::manifest::ModelManifest;
@@ -26,13 +27,26 @@ use crate::domain::detection::model_source::ModelInfo;
 use crate::interface::detection::flow_trace_sink::FlowTraceSink;
 use crate::interface::detection::model_artifact_resolver::ModelArtifactResolver;
 use crate::interface::detection::model_runtime::ModelRuntimeLoader;
-use crate::interface::error::Error;
 
 /// Driven ports the inference runtime is built on; the composition root supplies the adapters.
 pub struct InferencePorts {
     pub model_runtime_loader: Arc<dyn ModelRuntimeLoader>,
     pub model_artifact_resolver: Arc<dyn ModelArtifactResolver>,
     pub flow_trace_sink: Option<Arc<dyn FlowTraceSink>>,
+}
+
+/// The model package found on disk at startup. A package that fails to load does not abort
+/// startup: the runtime starts in the `Error` source state and the model watcher can recover it.
+pub enum InitialModel {
+    Absent,
+    Loaded {
+        config: Arc<MLInferenceConfig>,
+        manifest: ModelManifest,
+    },
+    Invalid {
+        path: PathBuf,
+        error: MLError,
+    },
 }
 
 pub struct InferenceRuntime {
@@ -42,18 +56,16 @@ pub struct InferenceRuntime {
     pub fusion_metrics: Arc<FusionMetrics>,
     pub model_runtime_loader: Arc<dyn ModelRuntimeLoader>,
     pub model_artifact_resolver: Arc<dyn ModelArtifactResolver>,
-    shutdowns: SegQueue<oneshot::Sender<()>>,
 }
 
 impl InferenceRuntime {
     pub fn new(
         app_config: Arc<ArcSwap<AppConfig>>,
-        inference_config: Arc<MLInferenceConfig>,
-        ml_manifest: Option<ModelManifest>,
+        initial_model: InitialModel,
         drift_detector: DriftDetectorHandle,
         connection_feed: Arc<ConnectionFeed>,
         ports: InferencePorts,
-    ) -> Result<Self, Error> {
+    ) -> Self {
         let InferencePorts {
             model_runtime_loader,
             model_artifact_resolver,
@@ -63,11 +75,14 @@ impl InferenceRuntime {
         let batch_size = config.ml.inference.inference_batch_size;
         let onnx_load_timeout = Duration::from_secs(config.ml.inference.onnx_load_timeout_secs);
 
-        let initial_state = match ml_manifest.as_ref() {
-            Some(manifest) => {
+        let initial_state = match initial_model {
+            InitialModel::Loaded {
+                config: inference_config,
+                manifest,
+            } => {
                 let manifest_path = PathBuf::from(MODELS_DIR).join(MANIFEST_FILENAME);
                 match build_adapter(
-                    manifest,
+                    &manifest,
                     Some(&manifest_path),
                     &inference_config,
                     batch_size,
@@ -91,7 +106,7 @@ impl InferenceRuntime {
                         )));
                         ModelSourceState::Active {
                             adapter,
-                            config: inference_config.clone(),
+                            config: inference_config,
                             info,
                         }
                     }
@@ -105,7 +120,15 @@ impl InferenceRuntime {
                     }
                 }
             }
-            None => {
+            InitialModel::Invalid { path, error } => {
+                log!(MLLog::ModelReloadFailed(error.to_string()));
+                ModelSourceState::Error {
+                    msg: error.to_string(),
+                    since: SystemTime::now(),
+                    last_attempted_path: Some(path),
+                }
+            }
+            InitialModel::Absent => {
                 log!(MLLog::ModelsLoaded(
                     "no manifest present — ML source dormant".to_string()
                 ));
@@ -150,33 +173,23 @@ impl InferenceRuntime {
 
         let fusion_metrics = Arc::new(FusionMetrics::new());
 
-        Ok(Self {
+        Self {
             ml_alert,
             ml_inference,
             ml_engine,
             fusion_metrics,
             model_runtime_loader,
             model_artifact_resolver,
-            shutdowns: SegQueue::new(),
-        })
+        }
     }
 
-    pub async fn run(&self) -> Result<(), Error> {
+    pub fn run(&self) -> Worker {
         let ml_engine = self.ml_engine.clone();
-
-        let (ml_shutdown, shutdown_rx) = oneshot::channel();
-        tokio::spawn(async move {
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
             ml_engine.run(shutdown_rx).await;
         });
-        self.shutdowns.push(ml_shutdown);
-
-        Ok(())
-    }
-
-    pub fn terminate(&self) {
-        while let Some(shutdown) = self.shutdowns.pop() {
-            let _ = shutdown.send(());
-        }
+        Worker::task("inference_engine", shutdown_tx, handle)
     }
 }
 

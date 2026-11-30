@@ -12,7 +12,6 @@ use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::maps::{MapData, XskMap};
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
-use crossbeam::queue::SegQueue;
 use macros::log;
 use net_guardia_abi::define::drop_reason::DROP_REASON_DNS_BLACKLIST;
 use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
@@ -24,6 +23,7 @@ use xsk_rs::{CompQueue, FillQueue, FrameDesc, RxQueue, Socket, TxQueue, Umem};
 use crate::adapter::ebpf::drop_monitor::DropMonitor;
 use crate::adapter::ebpf::frame_mirror::FrameMirror;
 use crate::common::error::system::SystemError;
+use crate::common::worker::Worker;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
 use crate::domain::data_plane::direction::Direction;
@@ -104,20 +104,22 @@ impl XskManager {
     /// any other queue), and a socket forwards to the opposite NIC's socket with the same index,
     /// wrapping when the two NICs expose different queue counts. All sockets feed one shared
     /// flow table, so a flow whose directions land on different queues is still tracked whole.
+    /// Every worker started is pushed onto `workers` before the next step can fail, so a caller
+    /// that gets `Err` can stop and join exactly what was already running.
     pub fn run(
         &self,
         sink: Option<Arc<dyn PacketSink>>,
         dns_filter: Option<Arc<dyn DnsQueryFilter>>,
         drop_monitor: Option<Arc<DropMonitor>>,
-        shutdowns: &SegQueue<oneshot::Sender<()>>,
+        workers: &mut Vec<Worker>,
     ) -> Result<(), Error> {
         if self.ingress_xsk_map.lock().is_none() || self.egress_xsk_map.lock().is_none() {
             return Ok(());
         }
 
         let network = self.app_config.load().ebpf.clone();
-        let (mirror, mirror_shutdown) = FrameMirror::start(self.app_config.clone())?;
-        shutdowns.push(mirror_shutdown);
+        let (mirror, mirror_worker) = FrameMirror::start(self.app_config.clone())?;
+        workers.push(mirror_worker);
         let ingress_queues = rx_queue_count(&network.ingress_ifname)?;
         let egress_queues = rx_queue_count(&network.egress_ifname)?;
 
@@ -138,7 +140,7 @@ impl XskManager {
             pair.mirror = Some(mirror.clone());
             self.register(&self.ingress_xsk_map, queue_id, &pair)?;
             let forward_to = egress_tx[(queue_id % egress_queues) as usize].0.clone();
-            shutdowns.push(pair.run(forward_to, ingress_tx[queue_id as usize].1.clone())?);
+            workers.push(pair.run(forward_to, ingress_tx[queue_id as usize].1.clone())?);
             log!(EbpfLog::XskQueueStarted(network.ingress_ifname.clone(), queue_id));
         }
 
@@ -155,7 +157,7 @@ impl XskManager {
             pair.mirror = Some(mirror.clone());
             self.register(&self.egress_xsk_map, queue_id, &pair)?;
             let forward_to = ingress_tx[(queue_id % ingress_queues) as usize].0.clone();
-            shutdowns.push(pair.run(forward_to, egress_tx[queue_id as usize].1.clone())?);
+            workers.push(pair.run(forward_to, egress_tx[queue_id as usize].1.clone())?);
             log!(EbpfLog::XskQueueStarted(network.egress_ifname.clone(), queue_id));
         }
 
@@ -191,6 +193,7 @@ fn rx_queue_count(ifname: &str) -> Result<u32, Error> {
 
 pub struct XskPair {
     direction: Direction,
+    queue_id: u32,
     umem: Arc<Umem>,
     fill_queue: FillQueue,
     comp_queue: CompQueue,
@@ -277,6 +280,7 @@ impl XskPair {
 
         let xsk_pair = Self {
             direction,
+            queue_id,
             umem: Arc::new(umem),
             fill_queue,
             comp_queue,
@@ -299,14 +303,10 @@ impl XskPair {
         Ok(xsk_pair)
     }
 
-    pub fn run(
-        mut self,
-        forward_tx: Sender<Vec<u8>>,
-        forward_rx: Receiver<Vec<u8>>,
-    ) -> Result<oneshot::Sender<()>, EbpfError> {
+    pub fn run(mut self, forward_tx: Sender<Vec<u8>>, forward_rx: Receiver<Vec<u8>>) -> Result<Worker, EbpfError> {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
-        let thread_name = format!("xsk-{:?}", self.direction);
+        let thread_name = format!("xsk-{:?}-{}", self.direction, self.queue_id);
 
         thread::Builder::new()
             .name(thread_name.clone())
@@ -362,7 +362,7 @@ impl XskPair {
 
                 log!(EbpfLog::XSKShutdown);
             })
-            .map(|_| shutdown_tx)
+            .map(|handle| Worker::thread(thread_name.clone(), shutdown_tx, handle))
             .map_err(|e| {
                 log!(EbpfLog::ThreadSpawnFailed(thread_name.clone(), e.to_string()));
                 EbpfError::ThreadSpawnFailed(e)

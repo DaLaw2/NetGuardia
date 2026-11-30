@@ -11,6 +11,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::time::sleep;
 
 use crate::adapter::persistence::Database;
+use crate::common::error::crypto::CryptoError;
 use crate::common::error::system::SystemError;
 use crate::common::log::system::SystemLog;
 use crate::core::common::config_loader::{load_app_config, seed_config_defaults};
@@ -92,15 +93,17 @@ impl System {
             .into());
         }
 
+        let logger = Logger::install();
+        require_master_keys(|name| env::var(name).ok())?;
         let database = Arc::new(Database::new(&self.db_path).await?);
         let api_key_hmac = Database::derive_api_key_hmac(&self.db_path)?;
         seed_config_defaults(database.as_ref()).await?;
         let app_config = load_app_config(database.as_ref()).await?;
-        let (logger, log_buffer) = Logger::initialize(&app_config)?;
+        let log_buffer = logger.configure(&app_config)?;
 
         let setup_complete = is_setup_complete(&database).await?;
         if !setup_complete {
-            run_setup_wizard(&database, api_key_hmac).await?;
+            run_setup_wizard(&database, api_key_hmac, app_config.http_server.port).await?;
             seed_initial_data(&database).await?;
         }
 
@@ -120,16 +123,16 @@ impl System {
         Ok(())
     }
 
-    fn runtime(&self) -> Result<&SystemRuntime, Error> {
+    fn runtime(&self) -> Result<&SystemRuntime, SystemError> {
         self.runtime
             .as_ref()
-            .ok_or_else(|| SystemError::InvalidConfigField("system.runtime").into())
+            .ok_or_else(|| SystemError::InvalidConfigField("system.runtime"))
     }
 
-    fn runtime_mut(&mut self) -> Result<&mut SystemRuntime, Error> {
+    fn runtime_mut(&mut self) -> Result<&mut SystemRuntime, SystemError> {
         self.runtime
             .as_mut()
-            .ok_or_else(|| SystemError::InvalidConfigField("system.runtime").into())
+            .ok_or_else(|| SystemError::InvalidConfigField("system.runtime"))
     }
 
     pub async fn run(&mut self) -> Result<ShutdownMode, Error> {
@@ -143,7 +146,7 @@ impl System {
         self.phase = SystemPhase::Running;
         log!(SystemLog::Initializing);
         runtime_start::start_data_plane(self).await?;
-        runtime_start::start_inference(self).await?;
+        runtime_start::start_inference(self)?;
         runtime_start::start_response(self).await?;
         let suricata_detection_tx = runtime_start::start_detection_graph(self)?;
         runtime_start::start_observability(self).await?;
@@ -158,19 +161,17 @@ impl System {
                 Ok(ShutdownMode::Shutdown)
             }
             mode = shutdown_rx.recv() => Ok(mode.unwrap_or(ShutdownMode::Shutdown)),
+            subsystem = self.lifecycle.next_failure() => Err(SystemError::SubsystemFailed(subsystem))?,
         }
     }
 
-    pub async fn terminate(&mut self) -> Result<(), Error> {
+    /// Stops and joins everything `run` started, including after `run` failed partway. Must be
+    /// called whatever `run` returned.
+    pub async fn terminate(&mut self) {
         log!(SystemLog::Terminating);
-        if let Some(runtime) = self.runtime.as_ref() {
-            runtime.data_plane.ebpf_services.clone().terminate();
-            runtime.detection.inference_runtime.terminate();
-        }
         self.lifecycle.terminate().await;
         self.phase = SystemPhase::Terminated;
         log!(SystemLog::TerminateComplete);
-        Ok(())
     }
 
     pub async fn handle_shutdown(self, mode: ShutdownMode) -> Result<(), Error> {
@@ -201,9 +202,54 @@ impl System {
     }
 }
 
+/// Keys the service refuses to start without. The database and stored secrets are encrypted
+/// with them, so running without one would silently write plaintext.
+const MASTER_KEY_VARS: [&str; 2] = ["NETGUARDIA_DB_KEY", "NETGUARDIA_SECRETS_KEY"];
+
+fn require_master_keys(lookup: impl Fn(&str) -> Option<String>) -> Result<(), CryptoError> {
+    for name in MASTER_KEY_VARS {
+        if lookup(name).is_none_or(|value| value.is_empty()) {
+            Err(CryptoError::MasterKeyMissing(name))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+
+    fn lookup_from(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        let vars: HashMap<&str, &str> = vars.iter().copied().collect();
+        move |name| vars.get(name).map(|value| value.to_string())
+    }
+
+    #[test]
+    fn master_keys_present_passes() {
+        let lookup = lookup_from(&[("NETGUARDIA_DB_KEY", "db"), ("NETGUARDIA_SECRETS_KEY", "secrets")]);
+
+        assert!(require_master_keys(lookup).is_ok());
+    }
+
+    #[test]
+    fn missing_secrets_key_fails_closed() {
+        let lookup = lookup_from(&[("NETGUARDIA_DB_KEY", "db")]);
+
+        let err = require_master_keys(lookup).expect_err("missing key must fail");
+
+        assert!(err.to_string().contains("NETGUARDIA_SECRETS_KEY"));
+    }
+
+    #[test]
+    fn empty_db_key_fails_closed() {
+        let lookup = lookup_from(&[("NETGUARDIA_DB_KEY", ""), ("NETGUARDIA_SECRETS_KEY", "secrets")]);
+
+        let err = require_master_keys(lookup).expect_err("empty key must fail");
+
+        assert!(err.to_string().contains("NETGUARDIA_DB_KEY"));
+    }
 
     #[tokio::test]
     async fn new_does_not_setup_runtime() {
@@ -227,6 +273,8 @@ mod tests {
     async fn terminate_before_run_is_noop() {
         let mut system = System::new(":memory:");
 
-        system.terminate().await.expect("terminate before run should succeed");
+        system.terminate().await;
+
+        assert_eq!(system.phase, SystemPhase::Terminated);
     }
 }

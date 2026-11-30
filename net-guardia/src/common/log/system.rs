@@ -53,5 +53,26 @@ loggable! {
 
         #[error("Security engine unavailable — continuing without data plane")]
         EbpfBringupFailed => tracing::Level::ERROR,
+
+        #[error("XDP attach failed: {error}")]
+        XdpAttachFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("AF_XDP bring-up failed, started queues were stopped: {error}")]
+        XskBringupFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("SOAR active-block recovery failed, persisted blocks may not be enforced: {error}")]
+        SoarBlockRecoveryFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("Startup failed: {error}")]
+        StartupFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("System stopped with error: {error}")]
+        RunFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("Worker '{name}' panicked")]
+        WorkerPanicked { name: String } => tracing::Level::ERROR,
+
+        #[error("Worker '{name}' did not stop within {deadline_ms} ms")]
+        WorkerStopTimedOut { name: String, deadline_ms: u64 } => tracing::Level::WARN,
     }
 }
