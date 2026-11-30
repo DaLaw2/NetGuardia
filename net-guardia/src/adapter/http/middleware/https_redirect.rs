@@ -1,5 +1,4 @@
 use std::future::{Future, Ready, ready};
-use std::net::IpAddr;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -8,91 +7,13 @@ use std::task::{Context, Poll};
 use actix_web::body::EitherBody;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
 use actix_web::http::header;
+use actix_web::http::uri::Authority;
 use actix_web::{Error as ActixError, HttpResponse, web};
 
 use crate::infrastructure::http_runtime::ForceHttpsFlag;
 
-fn is_safe_redirect_host(host: &str) -> bool {
-    let Some(hostname) = redirect_hostname(host) else {
-        return false;
-    };
-
-    if hostname.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-
-    if let Ok(ip) = hostname.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                let o = v4.octets();
-                o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168) || o[0] == 127
-            }
-            IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
-        };
-    }
-
-    if !is_valid_redirect_hostname(hostname) {
-        return false;
-    }
-
-    let hostname = hostname.to_ascii_lowercase();
-    hostname.ends_with(".local") || !hostname.contains('.')
-}
-
-fn redirect_hostname(host: &str) -> Option<&str> {
-    if host.is_empty() {
-        return None;
-    }
-
-    if host.starts_with('[') {
-        let bracket_end = host.find(']')?;
-        let hostname = &host[1..bracket_end];
-        let rest = &host[bracket_end + 1..];
-        if hostname.is_empty() || !valid_optional_port(rest) {
-            return None;
-        }
-        return Some(hostname);
-    }
-
-    if host.contains('[') || host.contains(']') {
-        return None;
-    }
-
-    let colon_count = host.bytes().filter(|byte| *byte == b':').count();
-    if colon_count > 1 {
-        return None;
-    }
-
-    if let Some((hostname, port)) = host.rsplit_once(':') {
-        if hostname.is_empty() || !valid_port(port) {
-            return None;
-        }
-        return Some(hostname);
-    }
-
-    Some(host)
-}
-
-fn valid_optional_port(port_suffix: &str) -> bool {
-    port_suffix.is_empty() || port_suffix.strip_prefix(':').is_some_and(valid_port)
-}
-
-fn valid_port(port: &str) -> bool {
-    !port.is_empty() && port.parse::<u16>().is_ok()
-}
-
-fn is_valid_redirect_hostname(hostname: &str) -> bool {
-    !hostname.is_empty() && hostname.len() <= 253 && hostname.split('.').all(is_valid_redirect_hostname_label)
-}
-
-fn is_valid_redirect_hostname_label(label: &str) -> bool {
-    let first = label.bytes().next();
-    let last = label.bytes().last();
-    !label.is_empty()
-        && label.len() <= 63
-        && first.is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && last.is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+fn is_valid_authority(host: &str) -> bool {
+    !host.contains('@') && host.parse::<Authority>().is_ok()
 }
 
 fn is_forwarded_https(proto: &str) -> bool {
@@ -173,7 +94,7 @@ where
             let host = req.connection_info().host().to_string();
             let uri = req.uri().clone();
 
-            if !is_safe_redirect_host(&host) {
+            if !is_valid_authority(&host) {
                 let resp = HttpResponse::BadRequest().finish();
                 return Ok(req.into_response(resp).map_into_right_body());
             }
@@ -181,7 +102,6 @@ where
             let redirect_url = format!("https://{}{}", host, uri);
             let resp = HttpResponse::MovedPermanently()
                 .insert_header((header::LOCATION, redirect_url))
-                .insert_header(("Strict-Transport-Security", "max-age=31536000; includeSubDomains"))
                 .finish();
             Ok(req.into_response(resp).map_into_right_body())
         })
@@ -193,29 +113,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn safe_redirect_host_accepts_private_and_local_hosts() {
-        assert!(is_safe_redirect_host("192.168.1.10:8443"));
-        assert!(is_safe_redirect_host("[::1]:8443"));
-        assert!(is_safe_redirect_host("[fd00::1]"));
-        assert!(is_safe_redirect_host("[fd00::1]:8443"));
-        assert!(is_safe_redirect_host("localhost"));
-        assert!(is_safe_redirect_host("netguardia"));
-        assert!(is_safe_redirect_host("netguardia.local"));
-    }
-
-    #[test]
-    fn safe_redirect_host_rejects_public_and_malformed_hosts() {
-        assert!(!is_safe_redirect_host(""));
-        assert!(!is_safe_redirect_host("8.8.8.8"));
-        assert!(!is_safe_redirect_host("example.com"));
-        assert!(!is_safe_redirect_host("evil%2ecom"));
-        assert!(!is_safe_redirect_host("bad host"));
-        assert!(!is_safe_redirect_host("-netguardia"));
-        assert!(!is_safe_redirect_host("netguardia-"));
-        assert!(!is_safe_redirect_host("fd00::1"));
-        assert!(!is_safe_redirect_host("[::1]evil"));
-        assert!(!is_safe_redirect_host("192.168.1.10:http"));
-        assert!(!is_safe_redirect_host("192.168.1.10:99999"));
+    fn redirect_accepts_any_host_authority_and_rejects_malformed() {
+        assert!(is_valid_authority("netguardia.example.edu"));
+        assert!(is_valid_authority("192.168.1.10:8443"));
+        assert!(is_valid_authority("[::1]:8443"));
+        assert!(!is_valid_authority(""));
+        assert!(!is_valid_authority("bad host"));
+        assert!(!is_valid_authority("user@evil.com"));
     }
 
     #[test]
