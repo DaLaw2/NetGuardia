@@ -96,13 +96,10 @@ pub async fn build_response(
         soar_engine.clone(),
         access_control_port,
     ));
-    let config_service = Arc::new(
-        ConfigService::new(
-            foundation.database.clone() as Arc<dyn ConfigRepo>,
-            foundation.app_config.clone(),
-        )
-        .with_secret_store(foundation.secret_store_port.clone()),
-    );
+    let config_service = Arc::new(ConfigService::new(
+        foundation.database.clone() as Arc<dyn ConfigRepo>,
+        foundation.app_config.clone(),
+    ));
     let notifier_factory: Arc<dyn AlertNotifierFactory> = Arc::new(TelegramAdapterFactory::new(
         foundation.database.clone() as Arc<dyn ConfigRepo + Send + Sync>,
         foundation.app_config.clone(),

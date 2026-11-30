@@ -371,11 +371,7 @@ impl Database {
 }
 
 fn api_key_hmac_root_key(path: &str, encryption_key: Option<&str>) -> Result<String, Error> {
-    if let Some(key) = env::var("NETGUARDIA_SECRETS_KEY").ok().filter(|k| !k.is_empty()) {
-        return Ok(key);
-    }
     if let Some(key) = encryption_key {
-        log!(CryptoLog::ApiKeyHmacUsingDbKey);
         return Ok(key.to_string());
     }
     if path == ":memory:" {

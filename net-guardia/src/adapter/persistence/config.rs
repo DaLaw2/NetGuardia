@@ -6,6 +6,7 @@ use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::domain::identity::auth::{GROUP_ADMIN, ROLE_ADMIN};
 use crate::interface::system::config_repo::ConfigRepo;
+use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
 
 impl Database {
@@ -184,14 +185,6 @@ impl ConfigRepo for Database {
         self.set_config_value(key, value).await
     }
 
-    async fn get_app_secret(&self, key: &str) -> Result<Option<String>, Error> {
-        self.get_app_secret(key).await
-    }
-
-    async fn set_app_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
-        self.set_app_secret(key, plaintext).await
-    }
-
     async fn get_notification_config(&self, channel: &str) -> Result<Option<String>, Error> {
         self.get_notification_config(channel).await
     }
@@ -224,6 +217,17 @@ impl ConfigRepo for Database {
                 Ok(())
             })
             .await
+    }
+}
+
+#[async_trait]
+impl SecretStorePort for Database {
+    async fn get_secret(&self, key: &str) -> Result<Option<String>, Error> {
+        self.get_app_secret(key).await
+    }
+
+    async fn set_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
+        self.set_app_secret(key, plaintext).await
     }
 }
 
