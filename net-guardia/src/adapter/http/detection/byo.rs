@@ -121,7 +121,6 @@ async fn validate_bundle(
     let outcome = validate_staged_model(&StagedModelValidation {
         staging_dir: &staging_dir,
         batch_size,
-        validation_gate: Some(promotion_deps.validation_gate.as_ref()),
         model_runtime_loader: promotion_deps.model_runtime_loader.as_ref(),
         model_artifact_resolver: promotion_deps.model_artifact_resolver.as_ref(),
         model_config_loader: promotion_deps.model_config_loader.as_ref(),
@@ -225,13 +224,6 @@ fn diagnostic_from_promote_error(err: PromoteError) -> ValidationDiagnostic {
             "bundle",
             "Another model promote is already in progress.",
             "Wait for the current promotion to finish and retry.",
-        ),
-        PromoteError::ConcurrentValidation => validation_diagnostic(
-            "warning",
-            "concurrent_validation",
-            "bundle",
-            "Another model validation is already in progress.",
-            "Wait for the current validation to finish and retry.",
         ),
     }
 }

@@ -50,13 +50,11 @@ pub fn build_detection(foundation: &FoundationRuntime) -> Result<DetectionRuntim
     ));
 
     let promote_gate = Arc::new(PromoteGate::new());
-    let validation_gate = Arc::new(PromoteGate::new());
     let model_promotion_deps = Arc::new(ModelPromotionDeps {
         model_runtime_loader: Arc::new(OnnxRuntimeLoader) as Arc<dyn ModelRuntimeLoader>,
         model_artifact_resolver: Arc::new(FsModelArtifactResolver) as Arc<dyn ModelArtifactResolver>,
         model_config_loader: Arc::new(FsModelConfigLoader) as Arc<dyn ModelConfigLoader>,
         promotion_store: Arc::new(FsModelPromotionStore) as Arc<dyn ModelPromotionStore>,
-        validation_gate,
     });
 
     Ok(DetectionRuntime {

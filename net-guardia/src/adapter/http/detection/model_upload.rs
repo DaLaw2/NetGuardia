@@ -73,7 +73,6 @@ async fn upload(
         inference: inference.get_ref(),
         audit_repo: audit_repo.get_ref(),
         promote_gate: promote_lock.get_ref(),
-        validation_gate: promotion_deps.validation_gate.as_ref(),
         actor_username: &claims.username,
         batch_size,
         model_runtime_loader: promotion_deps.model_runtime_loader.as_ref(),
@@ -504,13 +503,6 @@ fn promote_error_response(error: PromoteError) -> HttpResponse {
             "concurrency",
             "another model promote is already in progress".to_string(),
             "Wait for the current promotion to finish and retry.",
-        ),
-        PromoteError::ConcurrentValidation => (
-            409,
-            "concurrent_validation",
-            "concurrency",
-            "another model validation is already in progress".to_string(),
-            "Wait for the current validation to finish and retry.",
         ),
     };
     structured_error_response(status, code, category, message, hint)

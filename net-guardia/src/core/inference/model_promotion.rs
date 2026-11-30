@@ -56,7 +56,6 @@ pub struct StagedModelPromotion<'a> {
     pub inference: &'a Inference,
     pub audit_repo: &'a dyn AuditRepo,
     pub promote_gate: &'a PromoteGate,
-    pub validation_gate: &'a PromoteGate,
     pub actor_username: &'a str,
     pub batch_size: usize,
     pub model_runtime_loader: &'a dyn ModelRuntimeLoader,
@@ -68,7 +67,6 @@ pub struct StagedModelPromotion<'a> {
 pub struct StagedModelValidation<'a> {
     pub staging_dir: &'a Path,
     pub batch_size: usize,
-    pub validation_gate: Option<&'a PromoteGate>,
     pub model_runtime_loader: &'a dyn ModelRuntimeLoader,
     pub model_artifact_resolver: &'a dyn ModelArtifactResolver,
     pub model_config_loader: &'a dyn ModelConfigLoader,
@@ -76,10 +74,6 @@ pub struct StagedModelValidation<'a> {
 }
 
 pub async fn validate_staged_model(ctx: &StagedModelValidation<'_>) -> Result<ModelValidationReport, PromoteError> {
-    let _validation_guard = match ctx.validation_gate {
-        Some(gate) => Some(gate.try_acquire().ok_or(PromoteError::ConcurrentValidation)?),
-        None => None,
-    };
     let staging_manifest = ctx.staging_dir.join(MANIFEST_FILENAME);
 
     let manifest_preview = ctx
@@ -141,7 +135,6 @@ pub async fn validate_and_promote(ctx: &StagedModelPromotion<'_>) -> Result<Mode
     let validation = validate_staged_model(&StagedModelValidation {
         staging_dir: ctx.staging_dir,
         batch_size: ctx.batch_size,
-        validation_gate: Some(ctx.validation_gate),
         model_runtime_loader: ctx.model_runtime_loader,
         model_artifact_resolver: ctx.model_artifact_resolver,
         model_config_loader: ctx.model_config_loader,
@@ -286,10 +279,6 @@ traceable! {
         #[no_source]
         #[error("Another model promote is already in progress")]
         ConcurrentPromote => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Another model validation is already in progress")]
-        ConcurrentValidation => tracing::Level::WARN,
     }
 }
 

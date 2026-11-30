@@ -248,7 +248,6 @@ mod tests {
     use crate::adapter::model_promotion_store::FsModelPromotionStore;
     use crate::common::error::Error;
     use crate::common::error::database::DatabaseError;
-    use crate::core::inference::model_promotion::PromoteGate;
     use crate::core::inference::runner::Inference;
     use crate::domain::common::audit::AuditLogEntry;
     use crate::domain::detection::ml_detection::ClipParams;
@@ -495,7 +494,6 @@ mod tests {
             model_artifact_resolver: Arc::new(FakeArtifactResolver),
             model_config_loader: Arc::new(FakeConfigLoader),
             promotion_store: Arc::new(FsModelPromotionStore),
-            validation_gate: Arc::new(PromoteGate::new()),
         })
     }
 
