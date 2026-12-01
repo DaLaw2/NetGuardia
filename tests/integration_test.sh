@@ -251,10 +251,6 @@ cleanup_api_state() {
     api_ignore DELETE /api/acl/ipv4/source/whitelist '"10.10.1.5:0"'
     api_ignore DELETE /api/acl/ipv6/source/blacklist '"[fd00:1::5]:0"'
     api_ignore DELETE /api/filter/http/ipv4 '["10.10.2.2:80",["GET"]]'
-    api_ignore DELETE /api/filter/ssh/ipv4 '"10.10.2.2:22"'
-    api_ignore DELETE /api/filter/ssh/blacklist/ipv4 '"10.10.1.5"'
-    api_ignore DELETE /api/filter/ssh/whitelist/ipv4 '"10.10.1.2"'
-    api_ignore POST /api/filter/ssh/whitelist/disable
     api_ignore DELETE /api/filter/dns/blacklist '{"domains":["evil.example.com"]}'
     api_ignore DELETE /api/acl/geo/unblock '{"country_codes":["US","AU","DE","NL","GB","JP","TW"]}'
     router_exec "for ip in 8.8.8.8 8.8.4.4 1.1.1.1 9.9.9.9 80.249.99.148 51.140.0.1 133.242.0.1 1.34.0.1; do ip addr del \"\$ip/32\" dev rtr-int 2>/dev/null || true; done" || true
@@ -353,7 +349,7 @@ setup_ipv6_topology() {
 }
 
 start_internal_http() {
-    internal_exec "ssh-keygen -A >/dev/null 2>&1 || true; /usr/sbin/sshd 2>/dev/null || true; pkill -f 'python3 -m http.server 80' 2>/dev/null || true; cd /var/www/html && nohup python3 -m http.server 80 >/tmp/ng-http.log 2>&1 &"
+    internal_exec "pkill -f 'python3 -m http.server 80' 2>/dev/null || true; cd /var/www/html && nohup python3 -m http.server 80 >/tmp/ng-http.log 2>&1 &"
 }
 
 start_net_guardia() {
@@ -624,20 +620,6 @@ check "HTTP GET is allowed" external_exec "timeout 5 curl -fsS -X GET http://10.
 check "HTTP POST is dropped" expect_blocked external_exec "timeout 5 curl -fsS -X POST http://10.10.2.2/ >/dev/null"
 check "Protocol filter counter increases for POST" counter_increased protocol_filter "$proto_before"
 api_expect_ok DELETE /api/filter/http/ipv4 '["10.10.2.2:80",["GET"]]'
-
-proto_ssh_before="$(drop_counter protocol_filter)"
-api_expect_ok PUT /api/filter/ssh/ipv4 '"10.10.2.2:22"'
-api_expect_ok PUT /api/filter/ssh/blacklist/ipv4 '"10.10.1.5"'
-check "SSH blacklist drops TCP connect" expect_blocked external_exec "timeout 5 nc -z -s 10.10.1.5 10.10.2.2 22"
-check "SSH blacklist counter increases" counter_increased protocol_filter "$proto_ssh_before"
-api_expect_ok DELETE /api/filter/ssh/blacklist/ipv4 '"10.10.1.5"'
-api_expect_ok POST /api/filter/ssh/whitelist/enable
-api_expect_ok PUT /api/filter/ssh/whitelist/ipv4 '"10.10.1.2"'
-check "SSH whitelist allows listed source" external_exec "timeout 5 nc -z -s 10.10.1.2 10.10.2.2 22"
-check "SSH whitelist blocks unlisted source" expect_blocked external_exec "timeout 5 nc -z -s 10.10.1.5 10.10.2.2 22"
-api_expect_ok POST /api/filter/ssh/whitelist/disable
-api_expect_ok DELETE /api/filter/ssh/whitelist/ipv4 '"10.10.1.2"'
-api_expect_ok DELETE /api/filter/ssh/ipv4 '"10.10.2.2:22"'
 
 echo "--- Rate limit ---"
 run_rate_limit_case "Packet rate limit bucket" rate_limit_pkt '{"packet_rate":2,"syn_rate":1000,"udp_rate":1000,"dns_rate":1000,"window_ns":2000000000}' packet

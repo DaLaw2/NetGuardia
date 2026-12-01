@@ -73,7 +73,7 @@ fn required_permission(path: &str, method: &Method) -> Option<String> {
         "access_control"
     } else if path.starts_with("/api/filter/dns/") {
         "dns_filter"
-    } else if path.starts_with("/api/filter/http/") || path.starts_with("/api/filter/ssh/") {
+    } else if path.starts_with("/api/filter/http/") {
         "protocol_filter"
     } else if path.starts_with("/api/rate-limit/") {
         "rate_limit"

@@ -34,7 +34,7 @@ NetGuardia sits inline between network segments, observes traffic, detects threa
 - IPv4 and IPv6 access-control lists with blacklist and whitelist support.
 - GeoIP country blocking for region-based policy.
 - DNS blacklist filtering for suspicious domains.
-- HTTP and SSH protocol/service access rules.
+- HTTP protocol/service access rules.
 - Packet, SYN, UDP, and DNS rate limits for DDoS-oriented controls.
 - Real-time drop monitor for intercepted packet events.
 
@@ -75,7 +75,7 @@ NetGuardia sits inline between network segments, observes traffic, detects threa
 <tr>
 <td><img src=".github/images/ui/dns-filter.png" alt="DNS filter"/><br><sub>DNS blacklist</sub></td>
 <td><img src=".github/images/ui/rate-limit.png" alt="Rate limit"/><br><sub>Per-class DDoS rate limits</sub></td>
-<td><img src=".github/images/ui/protocol-filter.png" alt="Protocol filter"/><br><sub>HTTP / SSH service rules</sub></td>
+<td><img src=".github/images/ui/protocol-filter.png" alt="Protocol filter"/><br><sub>HTTP service rules</sub></td>
 </tr>
 <tr>
 <td><img src=".github/images/ui/auto-response.png" alt="SOAR playbooks"/><br><sub>SOAR playbook management and dry-run</sub></td>
