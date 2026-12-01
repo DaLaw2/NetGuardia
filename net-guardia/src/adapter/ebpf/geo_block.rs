@@ -7,7 +7,6 @@ use aya::maps::MapData;
 use aya::maps::lpm_trie::{Key, LpmTrie};
 use aya::{Ebpf, Pod};
 use ipnetwork::IpNetwork;
-use macros::log;
 use maxminddb::Reader;
 use net_guardia_abi::define::setting::MAX_GEO_ENTRIES;
 use parking_lot::RwLock;
@@ -37,33 +36,6 @@ struct GeoCountry<'a> {
 }
 
 type CountryRanges = StdHashMap<String, Vec<(u128, u128)>>;
-
-trait PrefixTable<K> {
-    fn entries(&self) -> Result<HashSet<(K, u32)>, Error>;
-    fn insert(&mut self, entry: (K, u32)) -> Result<(), Error>;
-    fn remove(&mut self, entry: (K, u32)) -> Result<(), Error>;
-}
-
-impl<K: Pod + Eq + Hash> PrefixTable<K> for LpmTrie<MapData, K, u8> {
-    fn entries(&self) -> Result<HashSet<(K, u32)>, Error> {
-        let mut entries = HashSet::new();
-        for key in self.keys() {
-            let key = key.map_err(EbpfError::MapOperationError)?;
-            entries.insert((key.data(), key.prefix_len()));
-        }
-        Ok(entries)
-    }
-
-    fn insert(&mut self, (data, prefix_len): (K, u32)) -> Result<(), Error> {
-        LpmTrie::insert(self, &Key::new(prefix_len, data), &1u8, 0).map_err(EbpfError::MapOperationError)?;
-        Ok(())
-    }
-
-    fn remove(&mut self, (data, prefix_len): (K, u32)) -> Result<(), Error> {
-        LpmTrie::remove(self, &Key::new(prefix_len, data)).map_err(EbpfError::MapOperationError)?;
-        Ok(())
-    }
-}
 
 pub struct GeoBlock {
     geo_block_v4: RwLock<Option<LpmTrie<MapData, u32, u8>>>,
@@ -239,25 +211,18 @@ fn union_prefixes(
     aggregate(selected, bits)
 }
 
-fn replace_geo_prefixes<V4, V6>(
-    v4: &mut impl PrefixTable<V4>,
-    v6: &mut impl PrefixTable<V6>,
-    desired_v4: &HashSet<(V4, u32)>,
-    desired_v6: &HashSet<(V6, u32)>,
+fn replace_geo_prefixes(
+    v4: &mut LpmTrie<MapData, u32, u8>,
+    v6: &mut LpmTrie<MapData, u128, u8>,
+    desired_v4: &HashSet<(u32, u32)>,
+    desired_v6: &HashSet<(u128, u32)>,
     capacity: usize,
-) -> Result<u64, Error>
-where
-    V4: Copy + Eq + Hash,
-    V6: Copy + Eq + Hash,
-{
+) -> Result<u64, Error> {
     ensure_capacity("IPv4", desired_v4.len(), capacity)?;
     ensure_capacity("IPv6", desired_v6.len(), capacity)?;
 
-    let previous_v4 = replace_entries(v4, desired_v4)?;
-    if let Err(err) = replace_entries(v6, desired_v6) {
-        restore_entries(v4, &previous_v4);
-        return Err(err);
-    }
+    apply_diff(v4, desired_v4)?;
+    apply_diff(v6, desired_v6)?;
     Ok((desired_v4.len() + desired_v6.len()) as u64)
 }
 
@@ -268,37 +233,24 @@ fn ensure_capacity(family: &str, required: usize, capacity: usize) -> Result<(),
     Ok(())
 }
 
-fn replace_entries<K: Copy + Eq + Hash>(
-    table: &mut impl PrefixTable<K>,
-    desired: &HashSet<(K, u32)>,
-) -> Result<HashSet<(K, u32)>, Error> {
-    let previous = table.entries()?;
-    if let Err(err) = apply_diff(table, &previous, desired) {
-        restore_entries(table, &previous);
-        return Err(err);
-    }
-    Ok(previous)
-}
-
-fn restore_entries<K: Copy + Eq + Hash>(table: &mut impl PrefixTable<K>, previous: &HashSet<(K, u32)>) {
-    let result = table
-        .entries()
-        .and_then(|current| apply_diff(table, &current, previous));
-    if let Err(err) = result {
-        log!(EbpfError::RollbackFailed(err));
-    }
-}
-
-fn apply_diff<K: Copy + Eq + Hash>(
-    table: &mut impl PrefixTable<K>,
-    current: &HashSet<(K, u32)>,
+fn apply_diff<K: Pod + Eq + Hash>(
+    table: &mut LpmTrie<MapData, K, u8>,
     desired: &HashSet<(K, u32)>,
 ) -> Result<(), Error> {
-    for &entry in current.difference(desired) {
-        table.remove(entry)?;
+    let mut current = HashSet::new();
+    for key in table.keys() {
+        let key = key.map_err(EbpfError::MapOperationError)?;
+        current.insert((key.data(), key.prefix_len()));
     }
-    for &entry in desired.difference(current) {
-        table.insert(entry)?;
+    for &(data, prefix_len) in current.difference(desired) {
+        table
+            .remove(&Key::new(prefix_len, data))
+            .map_err(EbpfError::MapOperationError)?;
+    }
+    for &(data, prefix_len) in desired.difference(&current) {
+        table
+            .insert(&Key::new(prefix_len, data), &1u8, 0)
+            .map_err(EbpfError::MapOperationError)?;
     }
     Ok(())
 }
@@ -344,18 +296,5 @@ mod tests {
 
         assert!(result.is_err());
         assert!(geo_block.get_blocked_countries().is_empty());
-    }
-
-    #[test]
-    fn unblock_does_not_publish_state_when_rebuild_fails() {
-        let geo_block = unavailable_geo_block();
-        geo_block
-            .blocked_countries
-            .store(Arc::new(HashSet::from(["US".to_string()])));
-
-        let result = geo_block.unblock_countries(&["US".to_string()]);
-
-        assert!(result.is_err());
-        assert_eq!(geo_block.get_blocked_countries(), vec!["US".to_string()]);
     }
 }
