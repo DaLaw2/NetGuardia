@@ -33,6 +33,18 @@ loggable! {
         #[error("Failed to spawn thread '{thread_name}': {error}")]
         ThreadSpawnFailed { thread_name: String, error: String } => tracing::Level::ERROR,
 
+        #[error("Suricata mirror device {ifname} is up")]
+        MirrorReady { ifname: String } => tracing::Level::INFO,
+
+        #[error("Failed to create Suricata mirror device {ifname}: {error}; mirror disabled")]
+        MirrorSetupFailed { ifname: String, error: String } => tracing::Level::WARN,
+
+        #[error("Failed to write a frame to the Suricata mirror: {error}")]
+        MirrorWriteFailed { error: String } => tracing::Level::DEBUG,
+
+        #[error("Suricata mirror stopped after dropping {dropped} frames")]
+        MirrorStopped { dropped: u64 } => tracing::Level::INFO,
+
         #[error("Forward channel full, dropping packet")]
         ForwardChannelFull => tracing::Level::DEBUG,
 
