@@ -1,9 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use macros::log;
 use tract_onnx::prelude::*;
@@ -22,9 +19,6 @@ const _: fn() = || {
     assert_send_sync::<OnnxRunnableModel>();
 };
 
-const MAX_CONCURRENT_ONNX_LOADS: usize = 2;
-static ONNX_LOAD_THREADS: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Default)]
 pub struct OnnxRuntimeLoader;
 
@@ -35,10 +29,8 @@ impl ModelRuntimeLoader for OnnxRuntimeLoader {
         model_name: &str,
         features: usize,
         batch_size: usize,
-        timeout: Duration,
     ) -> Result<Arc<dyn ModelRuntime>, MLError> {
-        load_model(model_path, model_name, features, batch_size, timeout)
-            .map(|model| Arc::new(model) as Arc<dyn ModelRuntime>)
+        load_model(model_path, model_name, features, batch_size).map(|model| Arc::new(model) as Arc<dyn ModelRuntime>)
     }
 }
 
@@ -305,72 +297,15 @@ fn validate_batch_shape(row_count: usize, batch_size: usize, n_features: usize) 
     Ok(())
 }
 
-fn load_model(
-    model_path: &Path,
-    model_name: &str,
-    features: usize,
-    batch_size: usize,
-    timeout: Duration,
-) -> Result<OnnxModel, MLError> {
+fn load_model(model_path: &Path, model_name: &str, features: usize, batch_size: usize) -> Result<OnnxModel, MLError> {
     log!(MLLog::ModelLoading(model_name.to_string(), features, batch_size));
 
     let start = Instant::now();
-    let path_for_thread = model_path.to_path_buf();
-    let name_for_thread = model_name.to_string();
-    let result = load_with_timeout(model_path.to_path_buf(), timeout, move || {
-        load_model_inner(&path_for_thread, &name_for_thread, features, batch_size)
-    });
+    let result = load_model_inner(model_path, model_name, features, batch_size);
     let elapsed_ms = start.elapsed().as_millis() as u64;
     log!(MLLog::ModelLoadComplete(model_name.to_string(), elapsed_ms));
 
     result
-}
-
-fn load_with_timeout<F, R>(path: PathBuf, budget: Duration, f: F) -> Result<R, MLError>
-where
-    F: FnOnce() -> Result<R, MLError> + Send + 'static,
-    R: Send + 'static,
-{
-    let permit = OnnxLoadPermit::try_acquire(&path)?;
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _permit = permit;
-        let _ = tx.send(f());
-    });
-    match rx.recv_timeout(budget) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(MLError::ModelLoadTimeout(path, budget.as_secs())),
-        Err(RecvTimeoutError::Disconnected) => Err(MLError::ModelLoadFailed(
-            path,
-            "loader thread disconnected before completing".to_string(),
-        )),
-    }
-}
-
-struct OnnxLoadPermit;
-
-impl OnnxLoadPermit {
-    fn try_acquire(path: &Path) -> Result<Self, MLError> {
-        let mut current = ONNX_LOAD_THREADS.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_CONCURRENT_ONNX_LOADS {
-                return Err(MLError::ModelLoadFailed(
-                    path.to_path_buf(),
-                    format!("too many concurrent ONNX loads ({MAX_CONCURRENT_ONNX_LOADS})"),
-                ));
-            }
-            match ONNX_LOAD_THREADS.compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Ok(Self),
-                Err(next) => current = next,
-            }
-        }
-    }
-}
-
-impl Drop for OnnxLoadPermit {
-    fn drop(&mut self) {
-        ONNX_LOAD_THREADS.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 fn load_model_inner(
@@ -423,11 +358,9 @@ fn introspect_input_features(model: &InferenceModel) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::path::PathBuf;
 
     use super::*;
-
-    static LOAD_TIMEOUT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn introspect_v10_autoencoder_input_is_31() {
@@ -451,52 +384,6 @@ mod tests {
         let model = onnx().model_for_path(&cls_path).expect("load classifier onnx");
         let dim = introspect_input_features(&model).expect("v10 classifier should expose a concrete final-dim");
         assert_eq!(dim, 32, "v10 classifier ONNX input dim changed unexpectedly");
-    }
-
-    #[test]
-    fn load_with_timeout_passes_fast_loader() {
-        let _guard = LOAD_TIMEOUT_TEST_LOCK.lock().unwrap();
-        let result: Result<u32, MLError> =
-            load_with_timeout(PathBuf::from("/tmp/fast.onnx"), Duration::from_millis(500), || Ok(42));
-        assert_eq!(result.ok(), Some(42));
-    }
-
-    #[test]
-    fn load_with_timeout_returns_timeout_error_when_budget_exceeded() {
-        let _guard = LOAD_TIMEOUT_TEST_LOCK.lock().unwrap();
-        let path = PathBuf::from("/tmp/slow.onnx");
-        let result: Result<u32, MLError> = load_with_timeout(path.clone(), Duration::from_millis(50), || {
-            thread::sleep(Duration::from_millis(500));
-            Ok(42)
-        });
-        match result {
-            Err(MLError::ModelLoadTimeout {
-                path: got_path,
-                seconds,
-            }) => {
-                assert_eq!(got_path, path);
-                assert_eq!(seconds, 0, "budget < 1s rounds to 0 on `as_secs`");
-            }
-            other => panic!("expected ModelLoadTimeout, got {other:?}"),
-        }
-        thread::sleep(Duration::from_millis(550));
-    }
-
-    #[test]
-    fn load_with_timeout_propagates_loader_error() {
-        let _guard = LOAD_TIMEOUT_TEST_LOCK.lock().unwrap();
-        let path = PathBuf::from("/tmp/bad.onnx");
-        let err_path = path.clone();
-        let result: Result<u32, MLError> = load_with_timeout(path, Duration::from_millis(500), move || {
-            Err(MLError::ModelLoadFailed(
-                err_path,
-                "synthetic parse failure".to_string(),
-            ))
-        });
-        match result {
-            Err(MLError::ModelLoadFailed { err, .. }) => assert!(err.contains("synthetic")),
-            other => panic!("expected ModelLoadFailed, got {other:?}"),
-        }
     }
 
     #[test]

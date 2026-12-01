@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::adapter::http::helpers::{bad_request, conflict, internal_error};
 use crate::common::error::Error;
 use crate::common::error::system::SystemError;
-use crate::common::utils::security::constant_time_eq;
 use crate::core::common::setup_service::{CompleteSetupInput, SetupService, is_valid_interface_name};
 use crate::infrastructure::http_runtime::SetupCompleteFlag;
 
@@ -26,7 +25,7 @@ impl SetupToken {
     }
 
     fn validate(&self, candidate: &str) -> bool {
-        constant_time_eq(&self.token, candidate)
+        self.token == candidate
     }
 }
 
@@ -155,7 +154,6 @@ impl From<SetupRequest> for CompleteSetupInput {
 
 fn setup_error_response(e: Error) -> HttpResponse {
     match &e {
-        Error::System(SystemError::SetupAlreadyComplete) => conflict(e),
         Error::System(SystemError::InvalidSetupInput { .. }) => bad_request(e),
         _ => internal_error(format!("Failed to complete setup: {}", e)),
     }

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
@@ -8,7 +7,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dashmap::DashMap;
 use rand::Rng;
 
-use crate::common::utils::security::constant_time_eq;
 use crate::domain::common::config::AppConfig;
 use crate::domain::identity::auth::Claims;
 
@@ -34,12 +32,9 @@ pub enum CsrfTokenStatus {
     MissingSession,
 }
 
-const GC_INTERVAL_LOGINS: u32 = 64;
-
 pub struct SessionService {
     config: Arc<ArcSwap<AppConfig>>,
     sessions: DashMap<String, SessionRecord>,
-    login_counter: AtomicU32,
 }
 
 impl SessionService {
@@ -47,19 +42,12 @@ impl SessionService {
         Self {
             config,
             sessions: DashMap::new(),
-            login_counter: AtomicU32::new(0),
         }
     }
 
     pub fn create_session(&self, claims: Claims) -> CreatedSession {
         let now = now_secs();
-        if self
-            .login_counter
-            .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(GC_INTERVAL_LOGINS)
-        {
-            self.remove_expired_sessions(now);
-        }
+        self.remove_expired_sessions(now);
         let session_id = random_url_token();
         let csrf_token = random_url_token();
         let max_age_secs = self.session_max_age_secs();
@@ -99,7 +87,7 @@ impl SessionService {
         if self.record_expired(&entry, now) {
             return CsrfTokenStatus::Expired;
         }
-        if constant_time_eq(&entry.csrf_token, csrf_token) {
+        if entry.csrf_token == csrf_token {
             CsrfTokenStatus::Valid
         } else {
             CsrfTokenStatus::Invalid

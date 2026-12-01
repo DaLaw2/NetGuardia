@@ -11,14 +11,12 @@ use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::pipeline::normalize_pipeline_stages;
 use crate::domain::common::config::section::ConfigSection;
 use crate::interface::system::config_repo::ConfigRepo;
-use crate::interface::system::secret_store::SecretStorePort;
 
 const SECRET_KEYS: &[&str] = &["smtp_password"];
 const CLEARABLE_CONFIG_KEYS: &[&str] = &["smtp_host", "smtp_username", "smtp_sender", "smtp_recipient"];
 
 pub struct ConfigService {
     db: Arc<dyn ConfigRepo>,
-    secrets: Option<Arc<dyn SecretStorePort>>,
     app_config: Arc<ArcSwap<AppConfig>>,
 }
 
@@ -40,14 +38,6 @@ impl ConfigRepo for CandidateConfigRepo {
         self.base.set_config_value(key, value).await
     }
 
-    async fn get_app_secret(&self, key: &str) -> Result<Option<String>, Error> {
-        self.base.get_app_secret(key).await
-    }
-
-    async fn set_app_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
-        self.base.set_app_secret(key, plaintext).await
-    }
-
     async fn get_notification_config(&self, channel: &str) -> Result<Option<String>, Error> {
         self.base.get_notification_config(channel).await
     }
@@ -67,16 +57,7 @@ impl ConfigRepo for CandidateConfigRepo {
 
 impl ConfigService {
     pub fn new(db: Arc<dyn ConfigRepo>, app_config: Arc<ArcSwap<AppConfig>>) -> Self {
-        Self {
-            db,
-            secrets: None,
-            app_config,
-        }
-    }
-
-    pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStorePort>) -> Self {
-        self.secrets = Some(secrets);
-        self
+        Self { db, app_config }
     }
 
     pub async fn get_config(&self) -> serde_json::Value {
@@ -117,20 +98,17 @@ impl ConfigService {
             }
         }
 
-        if let Some(ref secrets) = self.secrets {
-            for key in SECRET_KEYS {
-                let section = key.split('_').next().unwrap_or("");
-                if let Some(val) = body
-                    .get(section)
-                    .and_then(|v| v.as_object())
-                    .and_then(|obj| obj.get(*key))
-                    .and_then(json_value_as_string)
-                {
-                    let envelope = secrets.encrypt_envelope(&val)?;
-                    secrets_to_save.push((key.to_string(), envelope));
-                    config_values.push((key.to_string(), String::new()));
-                    updated.push(key.to_string());
-                }
+        for key in SECRET_KEYS {
+            let section = key.split('_').next().unwrap_or("");
+            if let Some(val) = body
+                .get(section)
+                .and_then(|v| v.as_object())
+                .and_then(|obj| obj.get(*key))
+                .and_then(json_value_as_string)
+            {
+                secrets_to_save.push((key.to_string(), val));
+                config_values.push((key.to_string(), String::new()));
+                updated.push(key.to_string());
             }
         }
 

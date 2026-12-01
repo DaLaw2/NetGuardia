@@ -11,10 +11,6 @@ traceable! {
         InvalidTtl { ttl_secs: u64, max_secs: u64 } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Invalid TTL: {ttl_secs}s must be greater than 0")]
-        InvalidTtlNonPositive { ttl_secs: u64 } => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Invalid TTL: {ttl_secs}s is too large to schedule safely")]
         TtlTooLarge { ttl_secs: u64 } => tracing::Level::WARN,
 
@@ -30,28 +26,12 @@ traceable! {
         RateLimitUnavailable => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Invalid rate limit factor: {factor} (must be 0.01..=1.0)")]
-        InvalidRateLimitFactor { factor: f64 } => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Webhook action missing required parameter: {param}")]
         WebhookMissingParam { param: String } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Webhook URL has no host")]
-        WebhookUrlNoHost => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Webhook URL scheme '{scheme}' is not supported")]
         WebhookUnsupportedScheme { scheme: String } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Webhook DNS resolution returned no addresses for '{host}'")]
-        WebhookDnsEmpty { host: String } => tracing::Level::WARN,
-
-        #[no_source]
-        #[error("Webhook SSRF blocked: host '{host}' resolves to non-public IP {ip}")]
-        WebhookSsrfBlocked { host: String, ip: String } => tracing::Level::WARN,
 
         #[no_source]
         #[error("Webhook returned non-success HTTP status: {status}")]

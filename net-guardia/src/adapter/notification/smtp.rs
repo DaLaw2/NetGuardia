@@ -132,10 +132,6 @@ mod tests {
         async fn set_secret(&self, _key: &str, _plaintext: &str) -> Result<(), Error> {
             Ok(())
         }
-
-        fn encrypt_envelope(&self, plaintext: &str) -> Result<String, Error> {
-            Ok(plaintext.to_string())
-        }
     }
 
     #[tokio::test]

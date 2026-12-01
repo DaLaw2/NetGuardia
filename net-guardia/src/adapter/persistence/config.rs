@@ -3,9 +3,9 @@ use rusqlite::{Error as RusqliteError, params};
 
 use super::Database;
 use crate::common::error::Error;
-use crate::common::error::system::SystemError;
 use crate::domain::identity::auth::{GROUP_ADMIN, ROLE_ADMIN};
 use crate::interface::system::config_repo::ConfigRepo;
+use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
 
 impl Database {
@@ -114,16 +114,6 @@ impl Database {
         self.pool
             .conn_mut_and_then(move |conn| {
                 let tx = conn.transaction()?;
-                let setup_complete = tx.query_row(
-                    "SELECT value FROM system_state WHERE key = 'setup_complete'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                );
-                match setup_complete {
-                    Ok(value) if value == "true" => Err(SystemError::SetupAlreadyComplete)?,
-                    Ok(_) | Err(RusqliteError::QueryReturnedNoRows) => {}
-                    Err(e) => Err(e)?,
-                }
                 for (key, value) in config_values {
                     tx.execute(
                         "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -184,14 +174,6 @@ impl ConfigRepo for Database {
         self.set_config_value(key, value).await
     }
 
-    async fn get_app_secret(&self, key: &str) -> Result<Option<String>, Error> {
-        self.get_app_secret(key).await
-    }
-
-    async fn set_app_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
-        self.set_app_secret(key, plaintext).await
-    }
-
     async fn get_notification_config(&self, channel: &str) -> Result<Option<String>, Error> {
         self.get_notification_config(channel).await
     }
@@ -228,6 +210,17 @@ impl ConfigRepo for Database {
 }
 
 #[async_trait]
+impl SecretStorePort for Database {
+    async fn get_secret(&self, key: &str) -> Result<Option<String>, Error> {
+        self.get_app_secret(key).await
+    }
+
+    async fn set_secret(&self, key: &str, plaintext: &str) -> Result<(), Error> {
+        self.set_app_secret(key, plaintext).await
+    }
+}
+
+#[async_trait]
 impl SetupRepo for Database {
     async fn complete_setup_atomically(
         &self,
@@ -252,7 +245,7 @@ impl SetupRepo for Database {
 mod tests {
     use crate::adapter::persistence::Database;
     use crate::common::error::Error;
-    use crate::domain::identity::auth::{DEFAULT_ADMIN_USERNAME, ROLE_ADMIN};
+    use crate::domain::identity::auth::DEFAULT_ADMIN_USERNAME;
 
     #[tokio::test]
     async fn complete_setup_atomically_commits_all_setup_state() {
@@ -291,47 +284,6 @@ mod tests {
             .expect("admin exists");
         assert_eq!(admin.password_hash, "new-hash");
         assert!(!admin.force_password_change);
-    }
-
-    #[tokio::test]
-    async fn complete_setup_atomically_rejects_second_completion() {
-        let db = Database::new(":memory:").await.expect("database");
-        db.insert_user(DEFAULT_ADMIN_USERNAME, "old-hash", ROLE_ADMIN, true)
-            .await
-            .expect("insert admin");
-
-        db.complete_setup_atomically(
-            vec![("ingress_interface".to_string(), "eth0".to_string())],
-            Vec::new(),
-            Vec::new(),
-            DEFAULT_ADMIN_USERNAME,
-            "first-hash",
-        )
-        .await
-        .expect("first setup commit");
-
-        let err = db
-            .complete_setup_atomically(
-                vec![("ingress_interface".to_string(), "eth1".to_string())],
-                Vec::new(),
-                Vec::new(),
-                DEFAULT_ADMIN_USERNAME,
-                "second-hash",
-            )
-            .await
-            .expect_err("second setup completion should be rejected");
-
-        assert!(err.to_string().contains("Setup already completed"));
-        assert_eq!(
-            db.get_config_value("ingress_interface").await.unwrap().as_deref(),
-            Some("eth0")
-        );
-        let admin = db
-            .find_user(DEFAULT_ADMIN_USERNAME)
-            .await
-            .expect("find admin")
-            .expect("admin exists");
-        assert_eq!(admin.password_hash, "first-hash");
     }
 
     #[tokio::test]

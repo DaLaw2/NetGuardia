@@ -1,11 +1,9 @@
 use crate::domain::common::config::acl::AclConfig;
 use crate::domain::common::config::correlation::CorrelationConfig;
 use crate::domain::common::config::detection::{BeaconingConfig, DetectionConfig, FusionConfig};
-use crate::domain::common::config::dns_filter::DnsFilterConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
 use crate::domain::common::config::http_server::HttpServerConfig;
 use crate::domain::common::config::ml::MlConfig;
-use crate::domain::common::config::ml::circuit_breaker::CircuitBreakerConfig;
 use crate::domain::common::config::ml::drift::DriftConfig;
 use crate::domain::common::config::ml::flow::FlowConfig;
 use crate::domain::common::config::ml::flow_trace::FlowTraceConfig;
@@ -29,7 +27,6 @@ pub enum ConfigSection {
     FlowTrace,
     ModelUpload,
     Telegram,
-    Dns,
     Smtp,
     Suricata,
     Detection,
@@ -52,7 +49,6 @@ impl ConfigSection {
         Self::FlowTrace,
         Self::ModelUpload,
         Self::Telegram,
-        Self::Dns,
         Self::Smtp,
         Self::Suricata,
         Self::Detection,
@@ -75,7 +71,6 @@ impl ConfigSection {
             Self::FlowTrace => "flow_trace",
             Self::ModelUpload => "model_upload",
             Self::Telegram => "telegram",
-            Self::Dns => "dns",
             Self::Smtp => "smtp",
             Self::Suricata => "suricata",
             Self::Detection => "detection",
@@ -99,13 +94,11 @@ impl ConfigSection {
                 visit_keys(InferenceConfig::ML_KEYS, &mut visit);
                 visit_keys(DriftConfig::API_KEYS, &mut visit);
                 visit_keys(MlConfig::ML_KEYS, &mut visit);
-                visit_keys(CircuitBreakerConfig::API_KEYS, &mut visit);
                 visit_keys(FlowConfig::API_KEYS, &mut visit);
             }
             Self::FlowTrace => visit_keys(FlowTraceConfig::API_KEYS, &mut visit),
             Self::ModelUpload => visit_keys(ModelUploadConfig::API_KEYS, &mut visit),
             Self::Telegram => visit_keys(TelegramConfig::API_KEYS, &mut visit),
-            Self::Dns => visit_keys(DnsFilterConfig::API_KEYS, &mut visit),
             Self::Smtp => visit_keys(SmtpConfig::API_KEYS, &mut visit),
             Self::Suricata => visit_keys(SuricataConfig::API_KEYS, &mut visit),
             Self::Detection => visit_keys(DetectionConfig::API_KEYS, &mut visit),

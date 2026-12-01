@@ -105,9 +105,6 @@ loggable! {
         #[error("Failed to queue pending unblock for IP {ip}: {error}")]
         PendingUnblockQueueFailed { ip: String, error: String } => tracing::Level::ERROR,
 
-        #[error("SSRF blocked: webhook host '{host}' resolved to non-public IP {ip}")]
-        WebhookSsrfBlocked { host: String, ip: String } => tracing::Level::WARN,
-
         #[error("TTL sweep: {removed} blocks removed, {skipped} kept (manual ACL conflict)")]
         TtlSweepComplete { removed: u32, skipped: u32 } => tracing::Level::DEBUG,
 

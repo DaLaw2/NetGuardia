@@ -54,12 +54,6 @@ loggable! {
         #[error("Flow Trace recording stopped: {reason}")]
         FlowTraceStopped { reason: String } => tracing::Level::WARN,
 
-        #[error("ML circuit breaker OPEN: {failures} failures in {window_secs}s, inference disabled until reset")]
-        CircuitBreakerOpen { failures: u32, window_secs: u64 } => tracing::Level::ERROR,
-
-        #[error("ML circuit breaker RESET: inference re-enabled after {cooldown_secs}s cooldown")]
-        CircuitBreakerReset { cooldown_secs: u64 } => tracing::Level::WARN,
-
         #[error("Loading ONNX model '{name}' (features={features}, batch_size={batch_size})...")]
         ModelLoading { name: String, features: usize, batch_size: usize } => tracing::Level::INFO,
 
@@ -86,12 +80,6 @@ loggable! {
 
         #[error("Model manifest loaded: name='{name}', adapter={adapter}, features={features}, labels={labels}")]
         ManifestLoaded { name: String, adapter: String, features: usize, labels: usize } => tracing::Level::INFO,
-
-        #[error("Model promotion backup cleanup failed for '{path}': {error}")]
-        ModelPromotionBackupCleanupFailed { path: String, error: String } => tracing::Level::WARN,
-
-        #[error("Model promotion rollback failed for '{path}': {error}")]
-        ModelPromotionRollbackFailed { path: String, error: String } => tracing::Level::ERROR,
 
         #[error("Model upload staging cleanup failed for '{path}': {error}")]
         ModelUploadStagingCleanupFailed { path: String, error: String } => tracing::Level::WARN,

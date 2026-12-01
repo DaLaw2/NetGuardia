@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::domain::detection::error::MLError;
 use crate::domain::detection::manifest::{OutputHeadSpec, StageKind};
@@ -29,6 +28,5 @@ pub trait ModelRuntimeLoader: Send + Sync {
         model_name: &str,
         features: usize,
         batch_size: usize,
-        timeout: Duration,
     ) -> Result<Arc<dyn ModelRuntime>, MLError>;
 }

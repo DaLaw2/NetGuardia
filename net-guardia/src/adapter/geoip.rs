@@ -1,34 +1,26 @@
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use maxminddb::{MaxMindDbError, Reader, geoip2};
-use moka::sync::Cache;
-use tokio::task;
 
 use crate::common::utils::ip_address;
 use crate::domain::data_plane::geolocation::GeoLocation;
 use crate::interface::detection::geo_lookup::GeoLookup;
 
 pub struct GeoIpService {
-    reader: Arc<Reader<Vec<u8>>>,
-    cache: Cache<IpAddr, Option<GeoLocation>>,
+    reader: Reader<Vec<u8>>,
 }
 
 impl GeoIpService {
-    pub fn with_cache_size<P: AsRef<Path>>(db_path: P, cache_size: usize) -> Result<Self, MaxMindDbError> {
-        let reader = Reader::open_readfile(db_path)?;
-        let capacity = cache_size.max(1) as u64;
-
+    pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self, MaxMindDbError> {
         Ok(Self {
-            reader: Arc::new(reader),
-            cache: Cache::new(capacity),
+            reader: Reader::open_readfile(db_path)?,
         })
     }
 
-    fn lookup_from_db_blocking(reader: &Reader<Vec<u8>>, ip: IpAddr) -> Result<Option<GeoLocation>, MaxMindDbError> {
-        let lookup_result = reader.lookup(ip)?;
+    fn lookup_from_db(&self, ip: IpAddr) -> Result<Option<GeoLocation>, MaxMindDbError> {
+        let lookup_result = self.reader.lookup(ip)?;
         let city_option: Option<geoip2::City> = lookup_result.decode()?;
 
         Ok(city_option.map(|city| {
@@ -68,17 +60,6 @@ impl GeoLookup for GeoIpService {
             });
         }
 
-        if let Some(cached) = self.cache.get(&ip) {
-            return cached;
-        }
-
-        let reader = self.reader.clone();
-        let result = match task::spawn_blocking(move || Self::lookup_from_db_blocking(&reader, ip)).await {
-            Ok(Ok(loc)) => loc,
-            _ => None,
-        };
-
-        self.cache.insert(ip, result.clone());
-        result
+        self.lookup_from_db(ip).ok().flatten()
     }
 }

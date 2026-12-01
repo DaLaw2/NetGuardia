@@ -239,7 +239,6 @@ mod tests {
     use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
     use std::time::SystemTime;
 
     use actix_web::http::StatusCode;
@@ -249,7 +248,6 @@ mod tests {
     use crate::adapter::model_promotion_store::FsModelPromotionStore;
     use crate::common::error::Error;
     use crate::common::error::database::DatabaseError;
-    use crate::core::inference::model_promotion::PromoteGate;
     use crate::core::inference::runner::Inference;
     use crate::domain::common::audit::AuditLogEntry;
     use crate::domain::detection::ml_detection::ClipParams;
@@ -435,7 +433,6 @@ mod tests {
                 last_attempted_path: Some(PathBuf::from("models/manifest.yaml")),
             },
             Arc::new(test_inference_config()),
-            Arc::new(ArcSwap::from_pointee(AppConfig::defaults())),
         ))
     }
 
@@ -463,7 +460,6 @@ mod tests {
             _model_name: &str,
             _features: usize,
             _batch_size: usize,
-            _timeout: Duration,
         ) -> Result<Arc<dyn ModelRuntime>, MLError> {
             Ok(Arc::new(FakeRuntime))
         }
@@ -498,7 +494,6 @@ mod tests {
             model_artifact_resolver: Arc::new(FakeArtifactResolver),
             model_config_loader: Arc::new(FakeConfigLoader),
             promotion_store: Arc::new(FsModelPromotionStore),
-            validation_gate: Arc::new(PromoteGate::new()),
         })
     }
 

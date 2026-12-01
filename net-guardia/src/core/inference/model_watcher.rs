@@ -125,7 +125,6 @@ pub fn reload_model_from_disk(
     log!(MLLog::ModelReloadStarting);
     let app_cfg = config.load();
     let batch_size = app_cfg.ml.inference.inference_batch_size;
-    let onnx_load_timeout = Duration::from_secs(app_cfg.ml.inference.onnx_load_timeout_secs);
     drop(app_cfg);
     match config_loader.load_manifest_with_sidecar(&manifest_path) {
         Ok((config, manifest)) => {
@@ -134,7 +133,6 @@ pub fn reload_model_from_disk(
                 Some(&manifest_path),
                 &config,
                 batch_size,
-                onnx_load_timeout,
                 runtime_loader,
                 artifact_resolver,
             ) {

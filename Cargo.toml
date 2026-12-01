@@ -82,7 +82,6 @@ moka = { version = "0.12", features = ["sync"] }
 notify = "8.2.0"
 sha2 = "0.11.0"
 hmac = "0.13.0"
-aes-gcm = "0.10"
 hkdf = "0.13.0"
 sd-notify = "0.5.0"
 

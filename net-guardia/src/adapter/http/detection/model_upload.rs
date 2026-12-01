@@ -2,7 +2,6 @@ use std::fs as stdfs;
 use std::io::ErrorKind;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use actix_multipart::Multipart;
 use actix_web::{HttpResponse, Responder, Scope, web};
@@ -61,7 +60,6 @@ async fn upload(
     let config = app_config.load();
     let caps = UploadCaps::from_config(&config);
     let batch_size = config.ml.inference.inference_batch_size;
-    let onnx_load_timeout = Duration::from_secs(config.ml.inference.onnx_load_timeout_secs);
     drop(config);
     let summary = match ingest_multipart(payload, &staging_dir, caps).await {
         Ok(s) => s,
@@ -75,10 +73,8 @@ async fn upload(
         inference: inference.get_ref(),
         audit_repo: audit_repo.get_ref(),
         promote_gate: promote_lock.get_ref(),
-        validation_gate: promotion_deps.validation_gate.as_ref(),
         actor_username: &claims.username,
         batch_size,
-        onnx_load_timeout,
         model_runtime_loader: promotion_deps.model_runtime_loader.as_ref(),
         model_artifact_resolver: promotion_deps.model_artifact_resolver.as_ref(),
         model_config_loader: promotion_deps.model_config_loader.as_ref(),
@@ -151,9 +147,6 @@ impl UploadCaps {
 #[derive(Debug)]
 pub(crate) enum UploadError {
     MissingField(&'static str),
-    DuplicateField(&'static str),
-    FilenameConflict(String),
-    UnknownField(String),
     BundleTooLarge(usize),
     BundleNotZip,
     BundleEntryInvalid(String),
@@ -174,27 +167,6 @@ impl UploadError {
                 "transport",
                 format!("missing required multipart field: {name}"),
                 "Send the model bundle in the multipart field named 'bundle'.",
-            ),
-            Self::DuplicateField(name) => (
-                400,
-                "duplicate_field",
-                "transport",
-                format!("multipart field sent twice: {name}"),
-                "Send exactly one bundle field.",
-            ),
-            Self::FilenameConflict(name) => (
-                400,
-                "filename_conflict",
-                "bundle",
-                format!("multipart filename conflicts with another upload file: {name}"),
-                "Ensure every file in the bundle has a unique top-level basename.",
-            ),
-            Self::UnknownField(name) => (
-                400,
-                "unknown_field",
-                "transport",
-                format!("unexpected multipart field: {name}"),
-                "Only the bundle field is accepted.",
             ),
             Self::BundleTooLarge(max_bytes) => (
                 413,
@@ -298,40 +270,20 @@ pub(crate) async fn ingest_multipart(
         .await
         .map_err(|e| UploadError::StagingSetupFailure(e.to_string()))?;
 
-    let mut bundle_summary: Option<usize> = None;
-
+    let mut bundle_bytes = None;
     while let Some(mut field) = payload
         .try_next()
         .await
         .map_err(|e| UploadError::StreamFailure(e.to_string()))?
     {
-        let field_name = field
-            .content_disposition()
-            .and_then(|cd| cd.get_name())
-            .unwrap_or("")
-            .to_string();
-        match field_name.as_str() {
-            FIELD_BUNDLE => {
-                if bundle_summary.is_some() {
-                    return Err(UploadError::DuplicateField(FIELD_BUNDLE));
-                }
-                let _uploaded_name = field
-                    .content_disposition()
-                    .and_then(|cd| cd.get_filename())
-                    .map(sanitize_filename)
-                    .unwrap_or_else(|| BUNDLE_FILENAME.to_string());
-                let bundle_filename = BUNDLE_FILENAME.to_string();
-                let dest = staging_dir.join(&bundle_filename);
-                let written = stream_field_to_file(&mut field, &dest, caps.bundle).await?;
-                bundle_summary = Some(written);
-            }
-            other => {
-                return Err(UploadError::UnknownField(other.to_string()));
-            }
+        if field.content_disposition().and_then(|cd| cd.get_name()) == Some(FIELD_BUNDLE) {
+            let dest = staging_dir.join(BUNDLE_FILENAME);
+            bundle_bytes = Some(stream_field_to_file(&mut field, &dest, caps.bundle).await?);
+            break;
         }
     }
 
-    let bundle_bytes = bundle_summary.ok_or(UploadError::MissingField(FIELD_BUNDLE))?;
+    let bundle_bytes = bundle_bytes.ok_or(UploadError::MissingField(FIELD_BUNDLE))?;
     let bundle_path = staging_dir.join(BUNDLE_FILENAME);
     let extracted = extract_bundle_zip_blocking(bundle_path, staging_dir.to_path_buf(), caps).await?;
 
@@ -389,14 +341,6 @@ async fn extract_bundle_zip_blocking(
         .map_err(|e| UploadError::BundleExtractionFailed(format!("extract join failed: {e}")))?
 }
 
-fn reserve_upload_filename(used: &mut Vec<String>, filename: &str) -> Result<(), UploadError> {
-    if used.iter().any(|existing| existing == filename) {
-        return Err(UploadError::FilenameConflict(filename.to_string()));
-    }
-    used.push(filename.to_string());
-    Ok(())
-}
-
 #[derive(Debug)]
 struct BundleExtractionSummary {
     manifest_bytes: usize,
@@ -412,11 +356,9 @@ fn extract_bundle_zip(
     let file = stdfs::File::open(bundle_path).map_err(|e| UploadError::BundleExtractionFailed(e.to_string()))?;
     let mut archive = ZipArchive::new(file).map_err(|e| UploadError::BundleExtractionFailed(e.to_string()))?;
 
-    let mut seen_files: Vec<String> = Vec::with_capacity(archive.len());
     let mut manifest_bytes = None;
     let mut onnx_bytes = 0usize;
     let mut scaler_bytes = None;
-    let mut total_uncompressed = 0usize;
 
     for idx in 0..archive.len() {
         let entry = archive
@@ -429,17 +371,10 @@ fn extract_bundle_zip(
         let enclosed = entry
             .enclosed_name()
             .ok_or_else(|| UploadError::BundleEntryInvalid(entry_name.to_string()))?;
-        if enclosed.components().count() != 1 {
-            return Err(UploadError::BundleEntryInvalid(format!(
-                "nested archive paths are not allowed: {}",
-                enclosed.display()
-            )));
-        }
         let filename = enclosed
             .file_name()
             .and_then(|value| value.to_str())
             .ok_or_else(|| UploadError::BundleEntryInvalid(entry_name.to_string()))?;
-        reserve_upload_filename(&mut seen_files, filename)?;
 
         let dest = staging_dir.join(filename);
         let mut out = stdfs::File::create(&dest).map_err(|e| UploadError::BundleExtractionFailed(e.to_string()))?;
@@ -460,12 +395,6 @@ fn extract_bundle_zip(
                 _ if filename.ends_with(".json") => UploadError::ScalerTooLarge(caps.scaler),
                 _ => UploadError::BundleExtractionFailed(format!("entry '{filename}' exceeds extraction cap")),
             });
-        }
-        total_uncompressed = total_uncompressed.saturating_add(copied);
-        if total_uncompressed > caps.bundle {
-            return Err(UploadError::BundleExtractionFailed(
-                "bundle expands beyond configured upload limits".to_string(),
-            ));
         }
 
         match filename {
@@ -495,16 +424,6 @@ fn extract_bundle_zip(
         onnx_bytes,
         scaler_bytes,
     })
-}
-
-pub fn sanitize_filename(raw: impl AsRef<str>) -> String {
-    let raw = raw.as_ref();
-    let trimmed = raw.rsplit(['/', '\\']).next().unwrap_or("model.onnx");
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "model.onnx".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -585,13 +504,6 @@ fn promote_error_response(error: PromoteError) -> HttpResponse {
             "another model promote is already in progress".to_string(),
             "Wait for the current promotion to finish and retry.",
         ),
-        PromoteError::ConcurrentValidation => (
-            409,
-            "concurrent_validation",
-            "concurrency",
-            "another model validation is already in progress".to_string(),
-            "Wait for the current validation to finish and retry.",
-        ),
     };
     structured_error_response(status, code, category, message, hint)
 }
@@ -606,7 +518,6 @@ mod tests {
 
     use super::*;
     use crate::adapter::model_promotion_store::FsModelPromotionStore;
-    use crate::core::inference::model_promotion::{PromoteArtifact, PromoteFileSet, promote_files_atomically};
     use crate::infrastructure::staging_cleanup::clean_staging_orphans;
     use crate::interface::detection::model_promotion_store::ModelPromotionStore;
 
@@ -642,40 +553,6 @@ mod tests {
     fn zip_sniff_accepts_local_file_header() {
         assert!(looks_like_zip(b"PK\x03\x04"));
         assert!(!looks_like_zip(b"name: not-a-zip"));
-    }
-
-    #[test]
-    fn sanitize_filename_strips_directory_components() {
-        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
-        assert_eq!(sanitize_filename("subdir/model.onnx"), "model.onnx");
-        assert_eq!(sanitize_filename("/abs/path/classifier.onnx"), "classifier.onnx");
-        assert_eq!(sanitize_filename(r"C:\fakepath\model.onnx"), "model.onnx");
-    }
-
-    #[test]
-    fn sanitize_filename_rejects_degenerate_values() {
-        assert_eq!(sanitize_filename(""), "model.onnx");
-        assert_eq!(sanitize_filename("."), "model.onnx");
-        assert_eq!(sanitize_filename(".."), "model.onnx");
-    }
-
-    #[test]
-    fn reserve_upload_filename_rejects_manifest_collision() {
-        let mut used = vec![MANIFEST_FILENAME.to_string()];
-
-        let err = reserve_upload_filename(&mut used, MANIFEST_FILENAME).expect_err("manifest filename is reserved");
-
-        assert!(matches!(err, UploadError::FilenameConflict(name) if name == MANIFEST_FILENAME));
-    }
-
-    #[test]
-    fn reserve_upload_filename_rejects_duplicate_artifact_filenames() {
-        let mut used = vec![MANIFEST_FILENAME.to_string()];
-
-        reserve_upload_filename(&mut used, "model.onnx").expect("first artifact name is unique");
-        let err = reserve_upload_filename(&mut used, "model.onnx").expect_err("artifact names must be unique");
-
-        assert!(matches!(err, UploadError::FilenameConflict(name) if name == "model.onnx"));
     }
 
     #[test]
@@ -768,64 +645,6 @@ mod tests {
     fn promote_error_audit_detail_serialize_maps_to_500() {
         let resp = promote_error_response(PromoteError::AuditDetailSerialize("status"));
         assert_eq!(resp.status().as_u16(), 500);
-    }
-
-    #[tokio::test]
-    async fn promote_files_rolls_back_active_files_when_sidecar_move_fails() {
-        let tmp = env::temp_dir().join(format!("nguardia-promote-rollback-{}", Uuid::new_v4()));
-        let staging = tmp.join("staging");
-        let models = tmp.join("models");
-        let backup = models.join(".promote-backup-test");
-        fs::create_dir_all(&staging).await.unwrap();
-        fs::create_dir_all(&models).await.unwrap();
-
-        let staging_manifest = staging.join(MANIFEST_FILENAME);
-        let staged_onnx = staging.join("model.onnx");
-        let missing_sidecar = staging.join("missing-scaler.json");
-        let target_manifest = models.join(MANIFEST_FILENAME);
-        let target_onnx = models.join("model.onnx");
-        let target_sidecar = models.join("scaler.json");
-
-        fs::write(&staging_manifest, b"new manifest").await.unwrap();
-        fs::write(&staged_onnx, b"new onnx").await.unwrap();
-        fs::write(&target_manifest, b"old manifest").await.unwrap();
-        fs::write(&target_onnx, b"old onnx").await.unwrap();
-        fs::write(&target_sidecar, b"old sidecar").await.unwrap();
-
-        let store = FsModelPromotionStore;
-        let err = promote_files_atomically(
-            &store,
-            &PromoteFileSet {
-                staging_manifest: staging_manifest.clone(),
-                artifacts: vec![
-                    PromoteArtifact {
-                        file: "model.onnx".to_string(),
-                        kind: "onnx".to_string(),
-                        staged: staged_onnx,
-                        target: target_onnx.clone(),
-                        backup_name: "artifact-0-model.onnx".to_string(),
-                    },
-                    PromoteArtifact {
-                        file: "scaler.json".to_string(),
-                        kind: "sidecar".to_string(),
-                        staged: missing_sidecar,
-                        target: target_sidecar.clone(),
-                        backup_name: "artifact-1-scaler.json".to_string(),
-                    },
-                ],
-                target_manifest: target_manifest.clone(),
-                backup_dir: backup,
-            },
-        )
-        .await
-        .expect_err("missing sidecar should fail promote");
-
-        assert!(matches!(err, PromoteError::PromoteIo { .. }));
-        assert_eq!(fs::read(&target_manifest).await.unwrap(), b"old manifest");
-        assert_eq!(fs::read(&target_onnx).await.unwrap(), b"old onnx");
-        assert_eq!(fs::read(&target_sidecar).await.unwrap(), b"old sidecar");
-
-        fs::remove_dir_all(&tmp).await.ok();
     }
 
     #[test]

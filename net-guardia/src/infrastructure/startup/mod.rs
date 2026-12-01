@@ -9,7 +9,6 @@ use tokio::sync::broadcast;
 use crate::adapter::ebpf::EbpfServices;
 use crate::adapter::http::session::SessionCookieService;
 use crate::adapter::persistence::Database;
-use crate::adapter::secret_store::SecretStore;
 use crate::common::error::Error;
 use crate::core::common::config_service::ConfigService;
 use crate::core::common::enforce_mode_handler::EnforceModeHandler;
@@ -83,7 +82,6 @@ pub struct FoundationRuntime {
     pub database: Arc<Database>,
     pub logger: Arc<Logger>,
     pub log_buffer: Arc<LogBuffer>,
-    pub secret_store: Arc<SecretStore>,
     pub secret_store_port: Arc<dyn SecretStorePort>,
     pub ebpf_health: Arc<ArcSwap<EbpfHealth>>,
     pub channels: EventChannels,

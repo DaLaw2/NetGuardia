@@ -2,7 +2,6 @@ pub mod acl;
 pub mod constants;
 pub mod correlation;
 pub mod detection;
-pub mod dns_filter;
 pub mod ebpf;
 pub mod health;
 pub mod http_server;
@@ -22,7 +21,6 @@ use crate::common::error::system::SystemError;
 use crate::domain::common::config::acl::AclConfig;
 use crate::domain::common::config::correlation::CorrelationConfig;
 use crate::domain::common::config::detection::DetectionConfig;
-use crate::domain::common::config::dns_filter::DnsFilterConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
 use crate::domain::common::config::health::HealthConfig;
 use crate::domain::common::config::http_server::HttpServerConfig;
@@ -49,7 +47,6 @@ pub struct AppConfig {
     pub acl: AclConfig,
     pub correlation: CorrelationConfig,
     pub detection: DetectionConfig,
-    pub dns_filter: DnsFilterConfig,
     pub ebpf: EbpfConfig,
     pub health: HealthConfig,
     pub http_server: HttpServerConfig,
@@ -68,7 +65,6 @@ impl AppConfig {
             acl: AclConfig::defaults(),
             correlation: CorrelationConfig::defaults(),
             detection: DetectionConfig::defaults(),
-            dns_filter: DnsFilterConfig::defaults(),
             ebpf: EbpfConfig::defaults(),
             health: HealthConfig::defaults(),
             http_server: HttpServerConfig::defaults(),
@@ -94,7 +90,6 @@ impl AppConfig {
         self.acl.apply_config_values(values);
         self.correlation.apply_config_values(values);
         self.detection.apply_config_values(values);
-        self.dns_filter.apply_config_values(values);
         self.ebpf.apply_config_values(values);
         self.health.apply_config_values(values);
         self.http_server.apply_config_values(values);
@@ -112,7 +107,6 @@ impl AppConfig {
         settings.extend(AclConfig::default_settings());
         settings.extend(CorrelationConfig::default_settings());
         settings.extend(DetectionConfig::default_settings());
-        settings.extend(DnsFilterConfig::default_settings());
         settings.extend(EbpfConfig::default_settings());
         settings.extend(HealthConfig::default_settings());
         settings.extend(HttpServerConfig::default_settings());
@@ -131,7 +125,6 @@ impl AppConfig {
         values.extend(self.acl.api_values());
         values.extend(self.correlation.api_values());
         values.extend(self.detection.api_values());
-        values.extend(self.dns_filter.api_values());
         values.extend(self.ebpf.api_values());
         values.extend(self.health.api_values());
         values.extend(self.http_server.api_values());
@@ -146,10 +139,8 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        self.acl.validate()?;
         self.correlation.validate()?;
         self.detection.validate()?;
-        self.dns_filter.validate()?;
         self.ebpf.validate()?;
         self.health.validate()?;
         self.http_server.validate()?;

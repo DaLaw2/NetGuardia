@@ -38,10 +38,6 @@ traceable! {
         #[error("Feature count mismatch for {model:?}: manifest declares {declared}, ONNX input expects {onnx_dim}")]
         FeatureMismatch { model: PathBuf, declared: usize, onnx_dim: usize } => tracing::Level::ERROR,
 
-        #[no_source]
-        #[error("Model load timed out after {seconds}s: {path:?}")]
-        ModelLoadTimeout { path: PathBuf, seconds: u64 } => tracing::Level::ERROR,
-
         #[error("Model runtime failed for {model}: {err}")]
         RuntimeFailed { model: String } => tracing::Level::ERROR,
 

@@ -1,29 +1,21 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use macros::log;
 
 use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
-use crate::domain::common::config::AppConfig;
-use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
 
 pub struct DnsFilterService {
     db: Arc<dyn DnsEnforcementPort>,
     dns_filter: Arc<dyn DnsFilterPort>,
-    config: Arc<ArcSwap<AppConfig>>,
 }
 
 impl DnsFilterService {
-    pub fn new(
-        db: Arc<dyn DnsEnforcementPort>,
-        dns_filter: Arc<dyn DnsFilterPort>,
-        config: Arc<ArcSwap<AppConfig>>,
-    ) -> Self {
-        Self { db, dns_filter, config }
+    pub fn new(db: Arc<dyn DnsEnforcementPort>, dns_filter: Arc<dyn DnsFilterPort>) -> Self {
+        Self { db, dns_filter }
     }
 
     pub async fn restore(&self) {
@@ -46,7 +38,6 @@ impl DnsFilterService {
     }
 
     pub async fn add_domains(&self, domains: &[String]) -> Result<usize, Error> {
-        self.ensure_request_within_limit(domains)?;
         let domains = self.normalized_domains(domains)?;
         let mut applied: Vec<&String> = Vec::new();
         for domain in &domains {
@@ -64,7 +55,6 @@ impl DnsFilterService {
     }
 
     pub async fn remove_domains(&self, domains: &[String]) -> Result<usize, Error> {
-        self.ensure_request_within_limit(domains)?;
         let domains = self.normalized_domains(domains)?;
         let mut applied: Vec<&String> = Vec::new();
         for domain in &domains {
@@ -79,14 +69,6 @@ impl DnsFilterService {
             return Err(err);
         }
         Ok(domains.len())
-    }
-
-    fn ensure_request_within_limit(&self, domains: &[String]) -> Result<(), Error> {
-        let max_domains = self.config.load().dns_filter.max_domains_per_request;
-        if domains.len() > max_domains {
-            Err(EbpfError::TooManyDnsDomains(max_domains))?;
-        }
-        Ok(())
     }
 
     fn normalized_domains(&self, domains: &[String]) -> Result<Vec<String>, Error> {
@@ -130,9 +112,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::adapter::persistence::Database;
     use crate::common::error::database::DatabaseError;
-    use crate::core::common::config_loader::load_app_config;
     use crate::core::data_plane::dns_filter::DnsFilter;
 
     struct FailingDnsRepo {
@@ -174,25 +154,10 @@ mod tests {
         }
     }
 
-    async fn test_config() -> Arc<ArcSwap<AppConfig>> {
-        let db = Database::new(":memory:").await.expect("test db");
-        Arc::new(ArcSwap::from_pointee(load_app_config(&db).await.expect("test config")))
-    }
-
-    fn test_config_with_domain_limit(max_domains_per_request: usize) -> Arc<ArcSwap<AppConfig>> {
-        let mut config = AppConfig::defaults();
-        config.dns_filter.max_domains_per_request = max_domains_per_request;
-        Arc::new(ArcSwap::from_pointee(config))
-    }
-
     #[tokio::test]
     async fn add_domains_rolls_back_runtime_when_db_batch_fails() {
         let filter = Arc::new(DnsFilter::new());
-        let service = DnsFilterService::new(
-            Arc::new(FailingDnsRepo::new(true, false)),
-            filter.clone(),
-            test_config().await,
-        );
+        let service = DnsFilterService::new(Arc::new(FailingDnsRepo::new(true, false)), filter.clone());
 
         let result = service.add_domains(&["example.com".to_string()]).await;
 
@@ -204,11 +169,7 @@ mod tests {
     async fn remove_domains_restores_runtime_when_db_batch_fails() {
         let filter = Arc::new(DnsFilter::new());
         filter.add_domain("example.com").unwrap();
-        let service = DnsFilterService::new(
-            Arc::new(FailingDnsRepo::new(false, true)),
-            filter.clone(),
-            test_config().await,
-        );
+        let service = DnsFilterService::new(Arc::new(FailingDnsRepo::new(false, true)), filter.clone());
 
         let result = service.remove_domains(&["example.com".to_string()]).await;
 
@@ -217,33 +178,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remove_domains_rejects_batches_over_configured_limit() {
-        let filter = Arc::new(DnsFilter::new());
-        filter.add_domain("example.com").unwrap();
-        filter.add_domain("example.net").unwrap();
-        let service = DnsFilterService::new(
-            Arc::new(FailingDnsRepo::new(false, false)),
-            filter.clone(),
-            test_config_with_domain_limit(1),
-        );
-
-        let result = service
-            .remove_domains(&["example.com".to_string(), "example.net".to_string()])
-            .await;
-
-        assert!(matches!(
-            result,
-            Err(Error::Ebpf(EbpfError::TooManyDnsDomains { max: 1 }))
-        ));
-        assert!(filter.list_domains().contains(&"example.com".to_string()));
-        assert!(filter.list_domains().contains(&"example.net".to_string()));
-    }
-
-    #[tokio::test]
     async fn add_domains_persists_canonical_domains_once() {
         let repo = Arc::new(FailingDnsRepo::new(false, false));
         let filter = Arc::new(DnsFilter::new());
-        let service = DnsFilterService::new(repo.clone(), filter.clone(), test_config().await);
+        let service = DnsFilterService::new(repo.clone(), filter.clone());
 
         let count = service
             .add_domains(&[
@@ -269,7 +207,7 @@ mod tests {
         repo.domains.lock().expect("test lock").push("example.com".to_string());
         let filter = Arc::new(DnsFilter::new());
         filter.add_domain("example.com").unwrap();
-        let service = DnsFilterService::new(repo.clone(), filter.clone(), test_config().await);
+        let service = DnsFilterService::new(repo.clone(), filter.clone());
 
         let count = service
             .remove_domains(&[" Example.COM. ".to_string(), "example.com".to_string()])

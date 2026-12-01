@@ -14,7 +14,6 @@ use crate::adapter::http::ready;
 use crate::adapter::http::session::SessionCookieService;
 use crate::adapter::http::setup::SetupToken;
 use crate::adapter::persistence::Database;
-use crate::adapter::secret_store::SecretStore;
 use crate::adapter::websocket::routes;
 use crate::common::error::Error;
 use crate::common::error::http::HttpError;
@@ -106,7 +105,6 @@ fn is_private_origin(origin: &str) -> bool {
 
 pub struct SetupServerParams {
     pub database: Arc<Database>,
-    pub secret_store: Arc<SecretStore>,
     pub setup_service: Arc<SetupService>,
     pub session_service: Arc<SessionService>,
     pub session_cookie_service: Arc<SessionCookieService>,
@@ -119,7 +117,6 @@ pub struct SetupServerParams {
 
 pub fn start_setup_server(params: SetupServerParams) -> Result<ServerHandle, Error> {
     let database = params.database;
-    let secret_store = params.secret_store;
     let setup_service = params.setup_service;
     let session_service = params.session_service;
     let session_cookie_service = params.session_cookie_service;
@@ -136,7 +133,6 @@ pub fn start_setup_server(params: SetupServerParams) -> Result<ServerHandle, Err
             .app_data(web::Data::from(database.clone() as Arc<dyn ApiKeyRepo>))
             .app_data(web::Data::from(database.clone() as Arc<dyn AuditRepo>))
             .app_data(web::Data::from(api_key_hasher.clone()))
-            .app_data(web::Data::from(secret_store.clone()))
             .app_data(web::Data::from(setup_service.clone()))
             .app_data(web::Data::from(session_service.clone()))
             .app_data(web::Data::from(session_cookie_service.clone()))
@@ -183,7 +179,6 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
     let inference_config = runtime.detection.inference_config.clone();
 
     let database = runtime.foundation.database.clone();
-    let secret_store = runtime.foundation.secret_store.clone();
     let logger = params.logger;
     let log_buffer = params.log_buffer;
 
@@ -247,7 +242,6 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .app_data(web::Data::from(database.clone() as Arc<dyn ApiKeyRepo>))
             .app_data(web::Data::from(database.clone() as Arc<dyn AuditRepo>))
             .app_data(web::Data::from(api_key_hasher.clone()))
-            .app_data(web::Data::from(secret_store.clone()))
             .app_data(web::Data::from(access_control.clone()))
             .app_data(web::Data::from(http_filter.clone()))
             .app_data(web::Data::from(ssh_filter.clone()))

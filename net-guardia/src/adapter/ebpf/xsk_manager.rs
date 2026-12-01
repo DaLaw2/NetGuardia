@@ -369,17 +369,8 @@ impl XskPair {
             let timestamp_us = current_timestamp_us();
 
             for rx_desc in rx_descs.iter().take(rx_count) {
-                let lengths = rx_desc.lengths();
-                let packet_len = lengths.data();
-
                 let data = unsafe { self.umem.data(rx_desc) };
-                let contents = data.contents();
-                if packet_len > contents.len() {
-                    log!(EbpfLog::InvalidPacketLength);
-                    continue;
-                }
-
-                let raw = &contents[..packet_len];
+                let raw = data.contents();
                 if let Some(ref dns) = self.dns_filter
                     && dns.is_query_blacklisted(raw)
                 {

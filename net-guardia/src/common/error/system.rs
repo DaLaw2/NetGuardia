@@ -15,10 +15,6 @@ traceable! {
         InvalidSetupInput { message: String } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Setup already completed")]
-        SetupAlreadyComplete => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Setup interrupted")]
         SetupInterrupted => tracing::Level::INFO,
 

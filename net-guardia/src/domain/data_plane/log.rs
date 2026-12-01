@@ -45,9 +45,6 @@ loggable! {
         #[error("Fill queue incomplete: produced {produced}, expected {expected}")]
         FillQueueIncomplete { produced: usize, expected: usize } => tracing::Level::WARN,
 
-        #[error("Invalid packet length exceeds buffer")]
-        InvalidPacketLength => tracing::Level::DEBUG,
-
         #[error("XDP attached to {interface} in native DRV_MODE")]
         XdpAttachedNative { interface: String } => tracing::Level::INFO,
 

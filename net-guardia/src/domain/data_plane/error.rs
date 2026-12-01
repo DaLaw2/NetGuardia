@@ -86,10 +86,6 @@ traceable! {
         DnsDomainTooLong { domain: String } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Too many DNS domains in one request (max {max})")]
-        TooManyDnsDomains { max: usize } => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Invalid rate limit value for {field}: {value} (must be greater than 0)")]
         InvalidRateLimitValue { field: String, value: u64 } => tracing::Level::WARN,
 

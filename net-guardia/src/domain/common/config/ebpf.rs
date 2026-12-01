@@ -54,12 +54,6 @@ impl EbpfConfig {
         require_config_field(self.refresh_interval <= 3600, "ebpf.refresh_interval")?;
         require_config_field(self.combined_queue_count > 0, "ebpf.combined_queue_count")?;
         require_config_field(self.channel_size > 0, "ebpf.channel_size")?;
-        require_config_field(self.fill_queue_size > 0, "ebpf.fill_queue_size")?;
-        require_config_field(self.comp_queue_size > 0, "ebpf.comp_queue_size")?;
-        require_config_field(self.tx_queue_size > 0, "ebpf.tx_queue_size")?;
-        require_config_field(self.rx_queue_size > 0, "ebpf.rx_queue_size")?;
-        require_config_field(self.frame_size > 0, "ebpf.frame_size")?;
-        require_config_field(self.frame_count > 0, "ebpf.frame_count")?;
         require_config_field(self.packet_buffer_size > 0, "ebpf.packet_buffer_size")?;
         require_config_field(self.buffer_pool_capacity > 0, "ebpf.buffer_pool_capacity")?;
         require_config_field(self.xsk_completion_batch_size > 0, "ebpf.xsk_completion_batch_size")?;

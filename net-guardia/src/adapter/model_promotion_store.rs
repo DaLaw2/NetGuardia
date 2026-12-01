@@ -15,27 +15,8 @@ pub struct FsModelPromotionStore;
 
 #[async_trait::async_trait]
 impl ModelPromotionStore for FsModelPromotionStore {
-    async fn exists(&self, path: &Path) -> io::Result<bool> {
-        let path = path.to_path_buf();
-        task::spawn_blocking(move || path.try_exists())
-            .await
-            .unwrap_or_else(|e| Err(io::Error::other(format!("exists join: {e}"))))
-    }
-
-    async fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        fs::create_dir_all(path).await
-    }
-
     async fn rename(&self, src: &Path, dst: &Path) -> io::Result<()> {
         fs::rename(src, dst).await
-    }
-
-    async fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        fs::remove_dir_all(path).await
-    }
-
-    async fn remove_file(&self, path: &Path) -> io::Result<()> {
-        fs::remove_file(path).await
     }
 
     async fn sha256_file(&self, path: &Path) -> io::Result<String> {

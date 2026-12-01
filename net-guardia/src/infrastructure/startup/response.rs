@@ -49,7 +49,7 @@ pub async fn build_response(
         data_plane.ebpf_services.access_control.clone(),
     ));
     let email_sender_factory: Arc<dyn EmailSenderFactory> = Arc::new(SmtpClientFactory);
-    let webhook_sender = Arc::new(ReqwestWebhookSender);
+    let webhook_sender = Arc::new(ReqwestWebhookSender::new()?);
     let rate_limit_port: Arc<dyn RateLimitPort> = data_plane.ebpf_services.rate_limit.clone();
     let rate_limit_channel = foundation.app_config.load().soar.rate_limit_cmd_channel_capacity;
     let (rate_limit_owner, rate_limit_owner_runner) =
@@ -85,7 +85,6 @@ pub async fn build_response(
     let dns_filter_service = Arc::new(DnsFilterService::new(
         foundation.database.clone() as Arc<dyn DnsEnforcementPort>,
         dns_filter_port,
-        foundation.app_config.clone(),
     ));
     let rate_limit_service = Arc::new(RateLimitService::new(
         foundation.database.clone() as Arc<dyn RateLimitWritePort>,
@@ -96,13 +95,10 @@ pub async fn build_response(
         soar_engine.clone(),
         access_control_port,
     ));
-    let config_service = Arc::new(
-        ConfigService::new(
-            foundation.database.clone() as Arc<dyn ConfigRepo>,
-            foundation.app_config.clone(),
-        )
-        .with_secret_store(foundation.secret_store_port.clone()),
-    );
+    let config_service = Arc::new(ConfigService::new(
+        foundation.database.clone() as Arc<dyn ConfigRepo>,
+        foundation.app_config.clone(),
+    ));
     let notifier_factory: Arc<dyn AlertNotifierFactory> = Arc::new(TelegramAdapterFactory::new(
         foundation.database.clone() as Arc<dyn ConfigRepo + Send + Sync>,
         foundation.app_config.clone(),
@@ -150,7 +146,7 @@ fn build_alert_notifier(foundation: &FoundationRuntime) -> Option<Arc<dyn AlertN
 
 fn build_geoip(app_config: &Arc<ArcSwap<AppConfig>>) -> Option<Arc<dyn GeoLookup>> {
     let acl_cfg = app_config.load().acl.clone();
-    match GeoIpService::with_cache_size(&acl_cfg.geoip_db_path, acl_cfg.geoip_cache_capacity) {
+    match GeoIpService::new(&acl_cfg.geoip_db_path) {
         Ok(svc) => {
             log!(DataPlaneLog::GeoIpInitialized);
             Some(Arc::new(svc))

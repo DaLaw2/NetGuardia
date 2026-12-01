@@ -6,7 +6,6 @@ use tokio::sync::broadcast;
 
 use crate::adapter::identity::password_hasher::Argon2PasswordHasher;
 use crate::adapter::persistence::Database;
-use crate::adapter::secret_store::SecretStore;
 use crate::common::error::Error;
 use crate::core::common::setup_service::SetupService;
 use crate::domain::common::config::AppConfig;
@@ -30,8 +29,7 @@ pub async fn build_foundation(
 ) -> Result<FoundationRuntime, Error> {
     let app_config = Arc::new(ArcSwap::from_pointee(app_config));
     let runtime_state = Arc::new(ArcSwap::from_pointee(RuntimeState::default()));
-    let secret_store = Arc::new(SecretStore::new(db.clone()));
-    let secret_store_port: Arc<dyn SecretStorePort> = secret_store.clone();
+    let secret_store_port: Arc<dyn SecretStorePort> = db.clone();
     let ebpf_health = Arc::new(ArcSwap::from_pointee(EbpfHealth::Healthy));
     let channels = create_event_channels();
     let readiness = Arc::new(ReadinessState::new());
@@ -39,7 +37,6 @@ pub async fn build_foundation(
 
     let setup_service = Arc::new(SetupService::new(
         db.clone() as Arc<dyn SetupRepo>,
-        secret_store.clone() as Arc<dyn SecretStorePort>,
         Arc::new(Argon2PasswordHasher),
     ));
     let boot_time_query = Arc::new(SysinfoBootTimeQuery) as Arc<dyn BootTimeQuery>;
@@ -50,7 +47,6 @@ pub async fn build_foundation(
         database: db,
         logger,
         log_buffer,
-        secret_store,
         secret_store_port,
         ebpf_health,
         channels,
