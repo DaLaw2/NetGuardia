@@ -1,15 +1,15 @@
-use aya_ebpf::macros::map;
-use aya_ebpf::maps::lpm_trie::Key;
-use aya_ebpf::maps::{LpmTrie, PerCpuArray};
+use aya_ebpf::btf_maps::lpm_trie::Key;
+use aya_ebpf::btf_maps::{LpmTrie, PerCpuArray};
+use aya_ebpf::macros::btf_map;
 use net_guardia_abi::define::setting::MAX_DNS_BLACKLIST_ENTRIES;
 use net_guardia_abi::ebpf::dns::{self, DnsScratch};
 use net_guardia_abi::model::dns_suffix::DnsSuffix;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
-#[map]
-static DNS_BLACKLIST: LpmTrie<DnsSuffix, u8> = LpmTrie::with_max_entries(MAX_DNS_BLACKLIST_ENTRIES, 0);
-#[map]
-static DNS_SCRATCH: PerCpuArray<DnsScratch<Key<DnsSuffix>>> = PerCpuArray::with_max_entries(1, 0);
+#[btf_map]
+static DNS_BLACKLIST: LpmTrie<DnsSuffix, u8, { MAX_DNS_BLACKLIST_ENTRIES as usize }> = LpmTrie::new();
+#[btf_map]
+static DNS_SCRATCH: PerCpuArray<DnsScratch<Key<DnsSuffix>>, 1> = PerCpuArray::new();
 
 #[inline(always)]
 pub fn is_blacklisted_query(start: usize, end: usize, pkt: &ParsedPacket) -> bool {

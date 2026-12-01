@@ -1,7 +1,7 @@
 use core::slice;
 
-use aya_ebpf::macros::map;
-use aya_ebpf::maps::HashMap;
+use aya_ebpf::btf_maps::HashMap;
+use aya_ebpf::macros::btf_map;
 use net_guardia_abi::define::offset::MAX_PAYLOAD_OFFSET;
 use net_guardia_abi::define::setting::MAX_RULES;
 use net_guardia_abi::define::tcp_flags::*;
@@ -10,10 +10,10 @@ use net_guardia_abi::model::ip_address::*;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 use network_types::ip::IpProto;
 
-#[map]
-static IPV4_HTTP_SERVICE: HashMap<AddrPortV4, HttpMethodBitmap> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV6_HTTP_SERVICE: HashMap<AddrPortV6, HttpMethodBitmap> = HashMap::with_max_entries(MAX_RULES as u32, 0);
+#[btf_map]
+static IPV4_HTTP_SERVICE: HashMap<AddrPortV4, HttpMethodBitmap, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV6_HTTP_SERVICE: HashMap<AddrPortV6, HttpMethodBitmap, MAX_RULES> = HashMap::new();
 
 pub fn ipv4_service_rule_violation(start: usize, end: usize, pkt: &ParsedPacket) -> bool {
     http_service_violation(start, end, pkt, &IPV4_HTTP_SERVICE, &pkt.dst_addr_v4())
@@ -28,7 +28,7 @@ fn http_service_violation<K>(
     start: usize,
     end: usize,
     pkt: &ParsedPacket,
-    map: &HashMap<K, HttpMethodBitmap>,
+    map: &HashMap<K, HttpMethodBitmap, MAX_RULES>,
     destination: &K,
 ) -> bool {
     match map.get_ptr_mut(destination) {

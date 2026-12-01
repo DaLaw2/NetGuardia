@@ -3,9 +3,9 @@
 mod action;
 
 use aya_ebpf::bindings::xdp_action;
+use aya_ebpf::btf_maps::{Array, PerCpuArray, ProgramArray, RingBuf, XskMap};
 use aya_ebpf::helpers::bpf_ktime_get_ns;
-use aya_ebpf::macros::{map, xdp};
-use aya_ebpf::maps::{Array, PerCpuArray, ProgramArray, RingBuf, XskMap};
+use aya_ebpf::macros::{btf_map, xdp};
 use aya_ebpf::programs::XdpContext;
 #[allow(unused_imports)]
 use aya_log_ebpf::info;
@@ -20,16 +20,16 @@ use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
 use crate::action::{access_control, dns_filter, protocol_filter, rate_limit};
 
-#[map]
-static PROGRAM_ARRAY: ProgramArray = ProgramArray::with_max_entries(MAX_STAGES, 0);
-#[map]
-static NEXT_STAGE: Array<u32> = Array::with_max_entries(MAX_STAGES, 0);
-#[map]
-static PARSED_PACKET: PerCpuArray<ParsedPacket> = PerCpuArray::with_max_entries(1, 0);
-#[map]
-static INGRESS_XSKS_MAP: XskMap = XskMap::pinned(MAX_XSK_QUEUES, 0);
-#[map]
-static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+#[btf_map]
+static PROGRAM_ARRAY: ProgramArray<{ MAX_STAGES as usize }> = ProgramArray::new();
+#[btf_map]
+static NEXT_STAGE: Array<u32, { MAX_STAGES as usize }> = Array::new();
+#[btf_map]
+static PARSED_PACKET: PerCpuArray<ParsedPacket, 1> = PerCpuArray::new();
+#[btf_map(pin_by_name)]
+static INGRESS_XSKS_MAP: XskMap<{ MAX_XSK_QUEUES as usize }> = XskMap::new();
+#[btf_map]
+static DROP_EVENTS: RingBuf<DropEvent, { 256 * 1024 }> = RingBuf::new();
 
 #[xdp]
 pub fn net_guardia(ctx: XdpContext) -> u32 {
@@ -37,7 +37,7 @@ pub fn net_guardia(ctx: XdpContext) -> u32 {
         if packet_intake(&ctx) {
             return xdp_action::XDP_DROP;
         }
-        let _ = PROGRAM_ARRAY.tail_call(&ctx, STAGE_TRANSMISSION);
+        PROGRAM_ARRAY.tail_call(&ctx, STAGE_TRANSMISSION);
         xdp_action::XDP_PASS
     }
 }
@@ -48,15 +48,15 @@ fn chain_next(ctx: &XdpContext, current_id: u32) {
         if let Some(&next_slot) = NEXT_STAGE.get(current_id)
             && next_slot != STAGE_NONE
         {
-            let _ = PROGRAM_ARRAY.tail_call(ctx, next_slot);
+            PROGRAM_ARRAY.tail_call(ctx, next_slot);
         }
-        let _ = PROGRAM_ARRAY.tail_call(ctx, STAGE_TRANSMISSION);
+        PROGRAM_ARRAY.tail_call(ctx, STAGE_TRANSMISSION);
     }
 }
 
 #[inline(always)]
 fn emit_drop_event(pkt: &ParsedPacket, reason: u8) {
-    if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
+    if let Some(mut entry) = DROP_EVENTS.reserve(0) {
         unsafe {
             (*entry.as_mut_ptr()).fill(pkt, reason, bpf_ktime_get_ns());
         }
@@ -106,7 +106,7 @@ unsafe fn try_access_control(ctx: &XdpContext) -> Result<u32, ()> {
         match pkt.ip_version {
             value if value == IpVersion::V4.as_u8() => {
                 if access_control::ipv4_is_whitelisted(pkt) {
-                    let _ = PROGRAM_ARRAY.tail_call(ctx, STAGE_TRANSMISSION);
+                    PROGRAM_ARRAY.tail_call(ctx, STAGE_TRANSMISSION);
                     return Err(());
                 }
                 if access_control::ipv4_is_geo_blocked(pkt) {
@@ -120,7 +120,7 @@ unsafe fn try_access_control(ctx: &XdpContext) -> Result<u32, ()> {
             }
             value if value == IpVersion::V6.as_u8() => {
                 if access_control::ipv6_is_whitelisted(pkt) {
-                    let _ = PROGRAM_ARRAY.tail_call(ctx, STAGE_TRANSMISSION);
+                    PROGRAM_ARRAY.tail_call(ctx, STAGE_TRANSMISSION);
                     return Err(());
                 }
                 if access_control::ipv6_is_geo_blocked(pkt) {

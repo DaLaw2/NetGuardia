@@ -1,32 +1,31 @@
-use aya_ebpf::macros::map;
-use aya_ebpf::maps::HashMap;
-use aya_ebpf::maps::LpmTrie;
-use aya_ebpf::maps::lpm_trie::Key;
+use aya_ebpf::btf_maps::lpm_trie::Key;
+use aya_ebpf::btf_maps::{HashMap, LpmTrie};
+use aya_ebpf::macros::btf_map;
 use net_guardia_abi::define::setting::{MAX_GEO_ENTRIES, MAX_RULES};
 use net_guardia_abi::model::ip_address::{IPv4, IPv6};
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 use net_guardia_abi::model::port_rule::PortRule;
 
-#[map]
-static IPV4_SRC_WHITELIST: HashMap<IPv4, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV6_SRC_WHITELIST: HashMap<IPv6, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV4_DST_WHITELIST: HashMap<IPv4, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV6_DST_WHITELIST: HashMap<IPv6, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV4_SRC_BLACKLIST: HashMap<IPv4, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV6_SRC_BLACKLIST: HashMap<IPv6, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV4_DST_BLACKLIST: HashMap<IPv4, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static IPV6_DST_BLACKLIST: HashMap<IPv6, PortRule> = HashMap::with_max_entries(MAX_RULES as u32, 0);
-#[map]
-static GEO_BLOCK_V4: LpmTrie<u32, u8> = LpmTrie::with_max_entries(MAX_GEO_ENTRIES, 0);
-#[map]
-static GEO_BLOCK_V6: LpmTrie<u128, u8> = LpmTrie::with_max_entries(MAX_GEO_ENTRIES, 0);
+#[btf_map]
+static IPV4_SRC_WHITELIST: HashMap<IPv4, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV6_SRC_WHITELIST: HashMap<IPv6, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV4_DST_WHITELIST: HashMap<IPv4, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV6_DST_WHITELIST: HashMap<IPv6, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV4_SRC_BLACKLIST: HashMap<IPv4, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV6_SRC_BLACKLIST: HashMap<IPv6, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV4_DST_BLACKLIST: HashMap<IPv4, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static IPV6_DST_BLACKLIST: HashMap<IPv6, PortRule, MAX_RULES> = HashMap::new();
+#[btf_map]
+static GEO_BLOCK_V4: LpmTrie<u32, u8, { MAX_GEO_ENTRIES as usize }> = LpmTrie::new();
+#[btf_map]
+static GEO_BLOCK_V6: LpmTrie<u128, u8, { MAX_GEO_ENTRIES as usize }> = LpmTrie::new();
 
 pub fn ipv4_is_geo_blocked(pkt: &ParsedPacket) -> bool {
     let src_ip = u32::from_ne_bytes([pkt.src_ip[0], pkt.src_ip[1], pkt.src_ip[2], pkt.src_ip[3]]);

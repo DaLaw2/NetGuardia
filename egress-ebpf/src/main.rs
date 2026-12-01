@@ -3,9 +3,9 @@
 mod action;
 
 use aya_ebpf::bindings::xdp_action;
+use aya_ebpf::btf_maps::{PerCpuArray, RingBuf, XskMap};
 use aya_ebpf::helpers::bpf_ktime_get_ns;
-use aya_ebpf::macros::{map, xdp};
-use aya_ebpf::maps::{PerCpuArray, RingBuf, XskMap};
+use aya_ebpf::macros::{btf_map, xdp};
 use aya_ebpf::programs::XdpContext;
 #[allow(unused_imports)]
 use aya_log_ebpf::info;
@@ -18,12 +18,12 @@ use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
 use crate::action::dns_filter;
 
-#[map]
-static EGRESS_XSKS_MAP: XskMap = XskMap::pinned(MAX_XSK_QUEUES, 0);
-#[map]
-static PARSED_PACKET: PerCpuArray<ParsedPacket> = PerCpuArray::with_max_entries(1, 0);
-#[map]
-static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
+#[btf_map(pin_by_name)]
+static EGRESS_XSKS_MAP: XskMap<{ MAX_XSK_QUEUES as usize }> = XskMap::new();
+#[btf_map]
+static PARSED_PACKET: PerCpuArray<ParsedPacket, 1> = PerCpuArray::new();
+#[btf_map]
+static DROP_EVENTS: RingBuf<DropEvent, { 64 * 1024 }> = RingBuf::new();
 
 #[xdp]
 pub fn net_guardia(ctx: XdpContext) -> u32 {
@@ -50,7 +50,7 @@ fn is_dropped(ctx: &XdpContext) -> bool {
         Some(HeaderChain::Truncated) => DROP_REASON_HEADER_CHAIN,
         _ => return false,
     };
-    if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
+    if let Some(mut entry) = DROP_EVENTS.reserve(0) {
         unsafe {
             (*entry.as_mut_ptr()).fill(&*ptr, reason, bpf_ktime_get_ns());
         }

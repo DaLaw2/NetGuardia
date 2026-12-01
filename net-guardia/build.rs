@@ -77,6 +77,7 @@ fn build_ebpf_package(package_name: &str, target_subdir: &str) {
         ]);
 
         cmd.env("AYA_BPF_TARGET_ARCH", arch);
+        cmd.env("CARGO_ENCODED_RUSTFLAGS", "-Cdebuginfo=2\x1f-Clink-arg=--btf");
         let linker_env_bpfel = "CARGO_TARGET_BPFEL_UNKNOWN_NONE_LINKER";
         let linker_env_bpfeb = "CARGO_TARGET_BPFEB_UNKNOWN_NONE_LINKER";
         cmd.env(linker_env_bpfel, bpf_linker_str);
