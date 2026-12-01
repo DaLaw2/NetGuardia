@@ -1,4 +1,3 @@
-
 pub const IPV4_FRAGMENT_FIELD_OFFSET: usize = 6;
 pub const IPV4_MORE_FRAGMENTS: u16 = 0x2000;
 pub const IPV4_FRAGMENT_OFFSET_MASK: u16 = 0x1fff;
