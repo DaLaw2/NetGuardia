@@ -9,23 +9,21 @@ const DNS_HEADER_LEN: usize = 12;
 const DNS_FLAGS_OFFSET: usize = 2;
 const DNS_QDCOUNT_OFFSET: usize = 4;
 const DNS_RESPONSE_FLAG: u8 = 0x80;
-/// Keeps payload offsets provably bounded for the verifier; covers [`MAX_PAYLOAD_OFFSET`].
 const PAYLOAD_OFFSET_MASK: usize = 0x1ff;
 const _: () = assert!(MAX_PAYLOAD_OFFSET <= PAYLOAD_OFFSET_MASK);
 
-/// Working memory for [`encode_query_name`]; the XDP programs keep it in a per-CPU map.
 #[repr(C)]
 pub struct DnsQueryScratch {
     pub name: DnsWireName,
     pub labels: DnsLabelOffsets,
 }
 
-/// Encodes the question name of a DNS query over UDP into `suffix` and returns its trie prefix
-/// length in bits, or `None` when the packet is not a well-formed query. `pkt` must describe the
-/// frame between `start` and `end`; every read is checked against `end` and the UDP payload.
-///
-/// The name is first copied out of the packet in one straight loop, so the label walk in
-/// [`DnsSuffix::encode`] works on map memory and never forks verifier states on packet bounds.
+#[repr(C)]
+pub struct DnsScratch<K> {
+    pub key: K,
+    pub query: DnsQueryScratch,
+}
+
 #[inline(always)]
 pub fn encode_query_name(
     start: usize,
@@ -135,7 +133,6 @@ mod tests {
     fn query_behind_ipv6_extension_headers_is_encoded() {
         let ipv4 = dns_query_frame(b"\x04evil\x03com\x00", 0x01);
         let udp = &ipv4[14 + 20..];
-        // Hop-by-Hop (8 bytes) -> Destination Options (16 bytes) -> UDP.
         let mut ext = std::vec![60, 0, 0, 0, 0, 0, 0, 0, 17, 1];
         ext.resize(8 + 16, 0);
 
