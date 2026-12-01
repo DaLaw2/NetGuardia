@@ -2,11 +2,11 @@ use std::net::{IpAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::Arc;
 
 use crate::adapter::ebpf::access_control::AccessControl;
-use crate::common::error::Error;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::list_type::ListType;
 use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::error::Error;
 
 pub struct AccessControlAdapter {
     access_control: Arc<AccessControl>,

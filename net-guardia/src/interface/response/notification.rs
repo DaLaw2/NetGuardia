@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::domain::common::notification::AlertPayload;
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait AlertNotifier: Send + Sync {

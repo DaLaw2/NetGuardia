@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use rusqlite::{Error as RusqliteError, params};
 
 use super::Database;
-use crate::common::error::Error;
 use crate::domain::identity::auth::{GROUP_ADMIN, ROLE_ADMIN};
+use crate::interface::error::Error;
 use crate::interface::system::config_repo::ConfigRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
@@ -244,8 +244,8 @@ impl SetupRepo for Database {
 #[cfg(test)]
 mod tests {
     use crate::adapter::persistence::Database;
-    use crate::common::error::Error;
     use crate::domain::identity::auth::DEFAULT_ADMIN_USERNAME;
+    use crate::interface::error::Error;
 
     #[tokio::test]
     async fn complete_setup_atomically_commits_all_setup_state() {

@@ -4,11 +4,11 @@ use std::sync::Arc;
 use macros::log;
 use serde::Serialize;
 
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::common::log::reporting::ReportingLog;
 use crate::domain::report::data::{BlockedIpItem, SystemHealthSummary};
 use crate::interface::detection::geo_lookup::GeoLookup;
+use crate::interface::error::Error;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 use crate::interface::reporting::stats::StatsRepo;
 use crate::interface::system::health_query::HealthQuery;

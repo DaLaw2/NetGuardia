@@ -3,8 +3,8 @@ use std::time::Duration;
 use reqwest::Client;
 use url::Url;
 
-use crate::common::error::Error;
 use crate::domain::response::error::SoarError;
+use crate::interface::error::Error;
 use crate::interface::response::webhook_sender::WebhookSender;
 
 pub struct ReqwestWebhookSender {

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::domain::report::data::{ThreatBreakdownEntry, TopIpEntry};
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait StatsRepo: Send + Sync {

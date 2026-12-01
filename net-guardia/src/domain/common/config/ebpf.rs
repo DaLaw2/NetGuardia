@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings]
@@ -45,7 +45,7 @@ pub struct EbpfConfig {
 }
 
 impl EbpfConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.channel_size > 0, "ebpf.channel_size")?;
         require_config_field(self.packet_buffer_size > 0, "ebpf.packet_buffer_size")?;
         require_config_field(self.buffer_pool_capacity > 0, "ebpf.buffer_pool_capacity")?;

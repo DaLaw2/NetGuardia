@@ -5,12 +5,12 @@ use std::sync::Arc;
 use macros::log;
 use net_guardia_abi::model::http_method::HttpMethod;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::interface::data_plane::enforcement::HttpFilterEnforcementPort;
 use crate::interface::data_plane::protocol_filter::HttpFilterPort;
+use crate::interface::error::Error;
 
 pub struct HttpFilterService {
     db: Arc<dyn HttpFilterEnforcementPort>,

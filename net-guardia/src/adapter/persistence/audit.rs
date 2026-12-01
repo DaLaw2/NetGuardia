@@ -6,9 +6,9 @@ use rusqlite::{Error as RusqliteError, params};
 use sha2::{Digest, Sha256};
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::domain::common::audit::AuditLogEntry;
+use crate::interface::error::Error;
 use crate::interface::system::audit::AuditRepo;
 
 fn audit_row_hash(ts: &str, actor: &str, action: &str, detail: &str, prev_hash: &str) -> String {

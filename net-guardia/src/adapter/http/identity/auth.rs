@@ -5,13 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::adapter::http::helpers::{bad_request, conflict, forbidden, internal_error, json_error, not_found};
 use crate::adapter::http::middleware::extractor::AuthClaims;
 use crate::adapter::http::session::SessionCookieService;
-use crate::common::error::Error;
 use crate::core::identity::auth_service::AuthService;
 use crate::core::identity::group_service::GroupService;
 use crate::core::identity::session_service::SessionService;
 use crate::core::identity::user_service::{UserProfile, UserService};
 use crate::domain::identity::auth::{Claims, ROLE_ADMIN, ROLE_VIEWER};
 use crate::domain::identity::error::{GroupError, LoginError, RegisterError, UserError};
+use crate::interface::error::Error;
 
 #[derive(Deserialize)]
 struct LoginRequest {

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::domain::identity::user::{GroupMemberView, UserGroupView, UserView, UserWithGroupsView};
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait UserRepo: Send + Sync {

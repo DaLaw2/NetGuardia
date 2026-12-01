@@ -6,7 +6,6 @@ use tokio::sync::broadcast;
 
 use crate::adapter::identity::password_hasher::Argon2PasswordHasher;
 use crate::adapter::persistence::Database;
-use crate::common::error::Error;
 use crate::core::common::setup_service::SetupService;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{AuditEvent, DriftDetectedEvent, ThreatDetectedEvent};
@@ -17,6 +16,7 @@ use crate::infrastructure::logger::Logger;
 use crate::infrastructure::readiness::ReadinessState;
 use crate::infrastructure::runtime_state::RuntimeState;
 use crate::infrastructure::startup::{EVENT_CHANNEL_CAPACITY, EventChannels, FoundationRuntime};
+use crate::interface::error::Error;
 use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::setup::SetupRepo;
 use crate::interface::system::system_control::BootTimeQuery;

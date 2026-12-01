@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::{ConfigValues, require_config_field};
 
 pub mod drift;
@@ -35,7 +35,7 @@ pub struct MlConfig {
 }
 
 impl MlConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.alert_channel_capacity > 0, "ml.alert_channel_capacity")?;
         self.inference.validate()?;
         self.flow.validate()?;

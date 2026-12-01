@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use async_trait::async_trait;
 use net_guardia_abi::model::http_method::HttpMethod;
 
-use crate::common::error::Error;
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait RateLimitWritePort: Send + Sync {

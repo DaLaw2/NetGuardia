@@ -10,11 +10,11 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
-use crate::common::error::Error;
 use crate::common::error::suricata::SuricataError;
 use crate::common::log::suricata::SuricataLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::detection::suricata_health::SuricataHealth;
+use crate::interface::error::Error;
 use crate::interface::system::health_query::SuricataHealthQuery;
 
 pub struct SuricataManager {

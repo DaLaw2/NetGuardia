@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::domain::common::audit::AuditLogEntry;
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait AuditRepo: Send + Sync {

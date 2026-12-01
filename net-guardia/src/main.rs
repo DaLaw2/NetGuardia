@@ -7,10 +7,10 @@ mod interface;
 
 use clap::Parser;
 
-use crate::common::error::Error;
 use crate::infrastructure::cli::{Cli, handle_subcommand};
 use crate::infrastructure::logger::Logger;
 use crate::infrastructure::system::System;
+use crate::interface::error::Error;
 
 #[actix_web::main]
 async fn main() -> Result<(), Error> {

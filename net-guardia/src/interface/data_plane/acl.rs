@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::domain::data_plane::acl_rule::AclRuleView;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::list_type::ListType;
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait AclRepo: Send + Sync {

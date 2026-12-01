@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::constants::{ENFORCE_MODE_ENFORCE, ENFORCE_MODE_ML_ONLY, ENFORCE_MODE_MONITOR};
 use crate::domain::common::config::require_config_field;
 
@@ -86,7 +86,7 @@ impl SystemConfig {
         }
     }
 
-    pub fn validate_config_values(values: &crate::domain::common::config::ConfigValues) -> Result<(), Error> {
+    pub fn validate_config_values(values: &crate::domain::common::config::ConfigValues) -> Result<(), SystemError> {
         if let Some(mode) = values.get("enforce_mode") {
             require_config_field(mode.parse::<EnforceMode>().is_ok(), "system.enforce_mode")?;
         }
@@ -106,7 +106,7 @@ impl SystemConfig {
         vec![("enforce_mode", self.enforce_mode.to_string())]
     }
 
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(is_valid_enforce_mode(self.enforce_mode.as_str()), "system.enforce_mode")
     }
 }

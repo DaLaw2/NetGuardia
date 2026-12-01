@@ -1,7 +1,7 @@
 use argon2::{Argon2, PasswordHash, PasswordHasher as Argon2PasswordHasherTrait, PasswordVerifier};
 
-use crate::common::error::Error;
 use crate::domain::identity::error::AuthError;
+use crate::interface::error::Error;
 use crate::interface::identity::password_hasher::PasswordHasher;
 
 pub struct Argon2PasswordHasher;

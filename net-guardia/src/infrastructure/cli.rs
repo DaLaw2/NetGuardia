@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use macros::log;
 
 use crate::adapter::persistence::Database;
-use crate::common::error::Error;
 use crate::common::log::cli::CliLog;
+use crate::interface::error::Error;
 
 const EXIT_USAGE: i32 = 1;
 const EXIT_OP_FAILED: i32 = 2;

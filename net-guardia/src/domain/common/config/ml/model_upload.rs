@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "model_upload")]
@@ -15,7 +15,7 @@ pub struct ModelUploadConfig {
 }
 
 impl ModelUploadConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.max_onnx_bytes > 0, "ml.model_upload.max_onnx_bytes")?;
         require_config_field(self.max_manifest_bytes > 0, "ml.model_upload.max_manifest_bytes")?;
         require_config_field(self.max_scaler_bytes > 0, "ml.model_upload.max_scaler_bytes")

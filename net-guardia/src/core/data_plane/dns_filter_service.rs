@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use macros::log;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::data_plane::dns_blacklist::canonical_domain;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
+use crate::interface::error::Error;
 
 pub struct DnsFilterService {
     db: Arc<dyn DnsEnforcementPort>,

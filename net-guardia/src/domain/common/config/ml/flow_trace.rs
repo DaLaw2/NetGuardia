@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "flow_trace")]
@@ -17,7 +17,7 @@ pub struct FlowTraceConfig {
 }
 
 impl FlowTraceConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.max_file_bytes > 0, "ml.flow_trace.max_file_bytes")?;
         require_config_field(self.max_file_age_secs > 0, "ml.flow_trace.max_file_age_secs")?;
         require_config_field(

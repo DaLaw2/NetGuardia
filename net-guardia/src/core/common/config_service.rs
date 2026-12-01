@@ -4,12 +4,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::core::common::config_loader::load_app_config;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::pipeline::normalize_pipeline_stages;
 use crate::domain::common::config::section::ConfigSection;
+use crate::interface::error::Error;
 use crate::interface::system::config_repo::ConfigRepo;
 
 const SECRET_KEYS: &[&str] = &["smtp_password"];

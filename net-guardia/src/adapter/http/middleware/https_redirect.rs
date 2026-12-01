@@ -10,7 +10,7 @@ use actix_web::http::header;
 use actix_web::http::uri::Authority;
 use actix_web::{Error as ActixError, HttpResponse, web};
 
-use crate::infrastructure::http_runtime::ForceHttpsFlag;
+use crate::interface::system::http_runtime::ForceHttpsFlag;
 
 fn is_valid_authority(host: &str) -> bool {
     !host.contains('@') && host.parse::<Authority>().is_ok()

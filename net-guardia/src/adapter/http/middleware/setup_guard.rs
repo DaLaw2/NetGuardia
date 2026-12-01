@@ -10,7 +10,7 @@ use actix_web::{Error as ActixError, HttpResponse, web};
 
 use crate::adapter::http::helpers::json_error;
 use crate::adapter::http::middleware::routed_path;
-use crate::infrastructure::http_runtime::SetupCompleteFlag;
+use crate::interface::system::http_runtime::SetupCompleteFlag;
 
 pub struct SetupGuard;
 

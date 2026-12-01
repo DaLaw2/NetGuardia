@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings]
@@ -29,7 +29,7 @@ pub struct InferenceConfig {
 }
 
 impl InferenceConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.max_concurrent_flows > 0, "ml.inference.max_concurrent_flows")?;
         require_config_field(
             self.min_packets_for_inference > 0,

@@ -1,7 +1,7 @@
 use super::html::{escape, percent_or_unknown};
 use super::report_data_builder::build_report_data;
-use crate::common::error::Error;
 use crate::domain::report::data::ReportData;
+use crate::interface::error::Error;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 
 pub async fn generate_weekly_report(db: &dyn ReportSnapshotRepo) -> Result<String, Error> {
