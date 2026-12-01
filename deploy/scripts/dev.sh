@@ -12,6 +12,7 @@ COMPOSE_PROJECT="compose"
 LOG_FILE="/tmp/netguardia-dev-$(date +%Y%m%d-%H%M%S).log"
 
 VERBOSE=0
+VETH_QUEUES="${VETH_QUEUES:-1}"
 CLEANUP_FIRST=1
 RT=""
 declare -a RT_CMD=()
@@ -427,11 +428,13 @@ create_topology() {
     netns router ip link set rtr-ext up
     netns router ip addr add 10.10.1.1/24 dev rtr-ext
 
-    ip link add rtr-int type veth peer name ng-ext
+    ip link add rtr-int numtxqueues "$VETH_QUEUES" numrxqueues "$VETH_QUEUES" type veth \
+        peer name ng-ext numtxqueues "$VETH_QUEUES" numrxqueues "$VETH_QUEUES"
     ip link set rtr-int netns router
     ip link set ng-ext netns netguardia
 
-    ip link add int-eth0 type veth peer name ng-int
+    ip link add int-eth0 numtxqueues "$VETH_QUEUES" numrxqueues "$VETH_QUEUES" type veth \
+        peer name ng-int numtxqueues "$VETH_QUEUES" numrxqueues "$VETH_QUEUES"
     ip link set int-eth0 netns internal
     ip link set ng-int netns netguardia
 
