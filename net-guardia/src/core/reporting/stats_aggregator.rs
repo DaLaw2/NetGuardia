@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use macros::log;
@@ -7,6 +8,7 @@ use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::common::log::reporting::ReportingLog;
 use crate::domain::report::data::{BlockedIpItem, SystemHealthSummary};
+use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 use crate::interface::reporting::stats::StatsRepo;
 use crate::interface::system::health_query::HealthQuery;
@@ -20,6 +22,7 @@ pub struct StatsAggregator {
     stats: Arc<dyn StatsRepo>,
     snapshots: Arc<dyn ReportSnapshotRepo>,
     health: Arc<dyn HealthQuery>,
+    geoip: Option<Arc<dyn GeoLookup>>,
 }
 
 impl StatsAggregator {
@@ -27,11 +30,13 @@ impl StatsAggregator {
         stats: Arc<dyn StatsRepo>,
         snapshots: Arc<dyn ReportSnapshotRepo>,
         health: Arc<dyn HealthQuery>,
+        geoip: Option<Arc<dyn GeoLookup>>,
     ) -> Self {
         Self {
             stats,
             snapshots,
             health,
+            geoip,
         }
     }
 
@@ -71,15 +76,15 @@ impl StatsAggregator {
             .set_report_snapshot("weekly_threat_breakdown", &serialize_snapshot_value(&breakdown_json)?)
             .await?;
 
-        let top_ips = self.stats.weekly_top_ips(days, 10).await?;
-        let top_ips: Vec<BlockedIpItem> = top_ips
-            .into_iter()
-            .map(|entry| BlockedIpItem {
+        let mut top_ips = Vec::new();
+        for entry in self.stats.weekly_top_ips(days, 10).await? {
+            let country = self.country_of(&entry.ip).await;
+            top_ips.push(BlockedIpItem {
                 ip: entry.ip,
                 count: entry.count,
-                country: "N/A".to_string(),
-            })
-            .collect();
+                country,
+            });
+        }
         self.snapshots
             .set_report_snapshot("weekly_top_ips", &serialize_snapshot_value(&top_ips)?)
             .await?;
@@ -97,7 +102,7 @@ impl StatsAggregator {
             let health = SystemHealthSummary {
                 avg_cpu_percent: cpu_usage,
                 avg_memory_percent: mem_percent,
-                disk_usage_percent: 0.0,
+                disk_usage_percent: self.health.disk_usage_percent().map(f64::from),
                 ebpf_status: metrics.ebpf.public_status().to_string(),
             };
             self.snapshots
@@ -116,17 +121,6 @@ impl StatsAggregator {
                 .await?;
         }
 
-        if self
-            .snapshots
-            .get_report_snapshot("weekly_geo_distribution")
-            .await?
-            .is_none()
-        {
-            self.snapshots
-                .set_report_snapshot("weekly_geo_distribution", "[]")
-                .await?;
-        }
-
         log!(ReportingLog::StatsAggregated(
             threat_events_count,
             blocks_count,
@@ -135,6 +129,13 @@ impl StatsAggregator {
         ));
 
         Ok(())
+    }
+
+    async fn country_of(&self, ip: &str) -> Option<String> {
+        let geoip = self.geoip.as_ref()?;
+        let ip: IpAddr = ip.parse().ok()?;
+        let location = geoip.lookup(ip).await?;
+        location.country_code.or(location.country)
     }
 }
 
@@ -190,6 +191,7 @@ mod tests {
             db.clone() as Arc<dyn StatsRepo>,
             db.clone() as Arc<dyn ReportSnapshotRepo>,
             health,
+            None,
         );
         aggregator.aggregate().await.expect("aggregation should succeed");
 
@@ -203,7 +205,7 @@ mod tests {
         assert_eq!(blocks, "1");
 
         let top_ips = db.get_report_snapshot("weekly_top_ips").await;
-        assert!(matches!(top_ips, Ok(Some(value)) if value.contains("\"country\":\"N/A\"")));
+        assert!(matches!(top_ips, Ok(Some(value)) if value.contains("\"country\":null")));
 
         let breakdown = db
             .get_report_snapshot("weekly_threat_breakdown")
@@ -234,6 +236,7 @@ mod tests {
             db.clone() as Arc<dyn StatsRepo>,
             db.clone() as Arc<dyn ReportSnapshotRepo>,
             health,
+            None,
         );
         aggregator
             .aggregate()

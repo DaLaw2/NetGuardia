@@ -390,6 +390,10 @@ impl HealthQuery for SystemHealth {
         (**self.ebpf_health.load()).clone()
     }
 
+    fn disk_usage_percent(&self) -> Option<f32> {
+        (**self.cached_disk.load()).map(|(usage_percent, _available_gb)| usage_percent)
+    }
+
     fn subscribe_to_metrics(&self) -> broadcast::Receiver<Arc<SystemHealthMetrics>> {
         SystemHealth::subscribe_to_metrics(self)
     }

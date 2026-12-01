@@ -49,6 +49,14 @@ pub struct StatsSummary {
     pub total_packets: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FlowByteTotals {
+    pub ingress_v4: u64,
+    pub egress_v4: u64,
+    pub ingress_v6: u64,
+    pub egress_v6: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowSummary {
     pub ingress_bps_v4: u64,

@@ -2,14 +2,14 @@ use std::cmp::Reverse;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwap;
 use moka::sync::Cache;
 
 use crate::core::inference::engine::Engine;
 use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::flow_stats::{
-    FlowPushPayload, FlowStatsEntry, FlowStatsLimits, FlowSubscription, FlowSummary, StatsSummary,
+    FlowByteTotals, FlowPushPayload, FlowStatsEntry, FlowStatsLimits, FlowSubscription, FlowSummary, StatsSummary,
 };
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::detection::flow_tracker::FlowData;
 
 const FLOW_PAYLOAD_CACHE_MAX_ENTRIES: u64 = 256;
@@ -38,6 +38,7 @@ pub struct FlowStatistics {
     engine: Arc<Engine>,
     limits: FlowStatsLimits,
     payload_cache: Cache<FlowSnapshotKey, CachedFlowPayload>,
+    last_reading: ArcSwap<(Instant, FlowByteTotals)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +70,7 @@ impl FlowStatistics {
             engine,
             limits,
             payload_cache: Cache::builder().max_capacity(FLOW_PAYLOAD_CACHE_MAX_ENTRIES).build(),
+            last_reading: ArcSwap::from_pointee((Instant::now(), FlowByteTotals::default())),
         }
     }
 
@@ -85,6 +87,10 @@ impl FlowStatistics {
     }
 
     pub fn get_filtered_flows(&self, sub: &FlowSubscription) -> Vec<FlowStatsEntry> {
+        self.top_matching_flows(sub).0
+    }
+
+    fn top_matching_flows(&self, sub: &FlowSubscription) -> (Vec<FlowStatsEntry>, usize) {
         let now_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_micros() as u64)
@@ -102,6 +108,7 @@ impl FlowStatistics {
             |flow| FlowStatsEntry::from(flow),
         );
 
+        let matched = flows.len();
         let limit = self.limits.result_limit(sub.top_n);
         if flows.len() > limit {
             flows.select_nth_unstable_by_key(limit, |f| Reverse(total_flow_bytes(f)));
@@ -109,7 +116,7 @@ impl FlowStatistics {
         }
         flows.sort_by_key(|f| Reverse(total_flow_bytes(f)));
 
-        flows
+        (flows, matched)
     }
 
     pub fn get_top_flows(&self, n: usize) -> Vec<FlowStatsEntry> {
@@ -122,31 +129,22 @@ impl FlowStatistics {
     }
 
     pub fn get_flow_payload(&self, sub: &FlowSubscription) -> FlowPushPayload {
-        let flows = self.get_filtered_flows(sub);
+        let (flows, total_flows) = self.top_matching_flows(sub);
         let window_secs = sub.window_secs.unwrap_or(60).max(1);
 
-        let mut ingress_bytes_v4: u64 = 0;
-        let mut egress_bytes_v4: u64 = 0;
-        let mut ingress_bytes_v6: u64 = 0;
-        let mut egress_bytes_v6: u64 = 0;
-
-        for f in &flows {
-            let bytes = total_flow_bytes(f);
-            match (f.direction, f.ip_version) {
-                (Direction::Ingress, IpVersion::V6) => {
-                    ingress_bytes_v6 = ingress_bytes_v6.saturating_add(bytes);
-                }
-                (Direction::Ingress, _) => {
-                    ingress_bytes_v4 = ingress_bytes_v4.saturating_add(bytes);
-                }
-                (Direction::Egress, IpVersion::V6) => {
-                    egress_bytes_v6 = egress_bytes_v6.saturating_add(bytes);
-                }
-                (Direction::Egress, _) => {
-                    egress_bytes_v4 = egress_bytes_v4.saturating_add(bytes);
-                }
+        let now = Instant::now();
+        let current = self.engine.tracker().byte_totals();
+        let (previous_at, previous) = *self.last_reading.swap(Arc::new((now, current)));
+        let elapsed_ms = now.saturating_duration_since(previous_at).as_millis();
+        let ingress = sub.direction != Some(Direction::Egress);
+        let egress = sub.direction != Some(Direction::Ingress);
+        let rate = |current: u64, previous: u64, included: bool| {
+            if !included {
+                return 0;
             }
-        }
+            let bytes = u128::from(current.saturating_sub(previous));
+            u64::try_from((bytes * 1000).checked_div(elapsed_ms).unwrap_or(0)).unwrap_or(u64::MAX)
+        };
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -154,11 +152,11 @@ impl FlowStatistics {
             .unwrap_or(0);
 
         let summary = FlowSummary {
-            ingress_bps_v4: ingress_bytes_v4 / window_secs,
-            egress_bps_v4: egress_bytes_v4 / window_secs,
-            ingress_bps_v6: ingress_bytes_v6 / window_secs,
-            egress_bps_v6: egress_bytes_v6 / window_secs,
-            total_flows: flows.len(),
+            ingress_bps_v4: rate(current.ingress_v4, previous.ingress_v4, ingress),
+            egress_bps_v4: rate(current.egress_v4, previous.egress_v4, egress),
+            ingress_bps_v6: rate(current.ingress_v6, previous.ingress_v6, ingress),
+            egress_bps_v6: rate(current.egress_v6, previous.egress_v6, egress),
+            total_flows,
             window_secs,
             timestamp_ms: now_ms,
         };
@@ -214,6 +212,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::domain::data_plane::ip_version::IpVersion;
 
     #[test]
     fn flow_window_cutoff_uses_saturating_arithmetic() {

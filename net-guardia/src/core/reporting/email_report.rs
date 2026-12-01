@@ -1,4 +1,4 @@
-use super::html::escape;
+use super::html::{escape, percent_or_unknown};
 use super::report_data_builder::build_report_data;
 use crate::common::error::Error;
 use crate::domain::report::data::ReportData;
@@ -85,7 +85,7 @@ fn render_weekly_email(data: &ReportData) -> String {
     <table style="width:100%;border-collapse:collapse;font-size:14px;">
       <tr><td style="padding:6px 12px;">CPU</td><td style="padding:6px 12px;text-align:right;">{cpu:.1}%</td></tr>
       <tr><td style="padding:6px 12px;">Memory</td><td style="padding:6px 12px;text-align:right;">{mem:.1}%</td></tr>
-      <tr><td style="padding:6px 12px;">Disk</td><td style="padding:6px 12px;text-align:right;">{disk:.1}%</td></tr>
+      <tr><td style="padding:6px 12px;">Disk</td><td style="padding:6px 12px;text-align:right;">{disk}</td></tr>
     </table>
   </div>
 
@@ -103,7 +103,7 @@ fn render_weekly_email(data: &ReportData) -> String {
         breakdown_rows = breakdown_rows,
         cpu = data.system_health.avg_cpu_percent,
         mem = data.system_health.avg_memory_percent,
-        disk = data.system_health.disk_usage_percent,
+        disk = percent_or_unknown(data.system_health.disk_usage_percent),
     )
 }
 

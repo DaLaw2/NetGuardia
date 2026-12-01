@@ -7,6 +7,8 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
 use crate::domain::data_plane::direction::Direction;
+use crate::domain::data_plane::flow_stats::FlowByteTotals;
+use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::user_packet::UserPacket;
 use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
 use crate::domain::detection::ml_detection::FlowKey;
@@ -37,6 +39,7 @@ pub struct FlowTracker {
     limits: FlowLimits,
     connection_tx: Option<mpsc::Sender<FlowKey>>,
     dropped_connections: AtomicU64,
+    byte_counters: [AtomicU64; 4],
 }
 
 impl FlowTracker {
@@ -47,6 +50,7 @@ impl FlowTracker {
             limits,
             connection_tx,
             dropped_connections: AtomicU64::new(0),
+            byte_counters: [const { AtomicU64::new(0) }; 4],
         }
     }
 
@@ -59,14 +63,14 @@ impl FlowTracker {
 
         if let Some(entry) = self.active.get(&packet_key) {
             packet.is_forward = true;
-            entry.lock().data.add_packet(&packet, &self.limits);
+            self.record_packet(&entry, &packet);
             return;
         }
 
         let reversed_key = packet_key.reverse();
         if let Some(entry) = self.active.get(&reversed_key) {
             packet.is_forward = false;
-            entry.lock().data.add_packet(&packet, &self.limits);
+            self.record_packet(&entry, &packet);
             return;
         }
 
@@ -109,12 +113,34 @@ impl FlowTracker {
                 last_inferred_us: 0,
             }))
         });
-        entry.lock().data.add_packet(&packet, &self.limits);
+        self.record_packet(&entry, &packet);
         if created
             && let Some(tx) = &self.connection_tx
             && tx.try_send(actual_key).is_err()
         {
             self.dropped_connections.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_packet(&self, entry: &FlowEntry, packet: &UserPacket) {
+        let (direction, ip_version) = {
+            let mut tracked = entry.lock();
+            tracked.data.add_packet(packet, &self.limits);
+            (tracked.data.direction, tracked.data.flow_key.ip_version)
+        };
+        self.byte_counters[byte_counter_index(direction, ip_version)]
+            .fetch_add(u64::from(packet.packet_length), Ordering::Relaxed);
+    }
+
+    pub fn byte_totals(&self) -> FlowByteTotals {
+        let read = |direction, ip_version| {
+            self.byte_counters[byte_counter_index(direction, ip_version)].load(Ordering::Relaxed)
+        };
+        FlowByteTotals {
+            ingress_v4: read(Direction::Ingress, IpVersion::V4),
+            egress_v4: read(Direction::Egress, IpVersion::V4),
+            ingress_v6: read(Direction::Ingress, IpVersion::V6),
+            egress_v6: read(Direction::Egress, IpVersion::V6),
         }
     }
 
@@ -212,6 +238,15 @@ impl FlowTracker {
 impl PacketSink for FlowTracker {
     fn process_packet(&self, packet: UserPacket, is_ingress: bool) {
         FlowTracker::process_packet(self, packet, is_ingress);
+    }
+}
+
+fn byte_counter_index(direction: Direction, ip_version: IpVersion) -> usize {
+    match (direction, ip_version) {
+        (Direction::Ingress, IpVersion::V4) => 0,
+        (Direction::Egress, IpVersion::V4) => 1,
+        (Direction::Ingress, IpVersion::V6) => 2,
+        (Direction::Egress, IpVersion::V6) => 3,
     }
 }
 
@@ -336,6 +371,27 @@ mod tests {
 
         let second_snapshot = claim_all(&tracker);
         assert_eq!(second_snapshot[0].packet_count, 5);
+    }
+
+    #[test]
+    fn byte_totals_count_both_packet_directions_and_survive_eviction() {
+        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let mut reply = make_packet(1_001_000, TCP_ACK);
+        (reply.src_ip, reply.dst_ip) = (reply.dst_ip, reply.src_ip);
+        (reply.src_port, reply.dst_port) = (reply.dst_port, reply.src_port);
+        reply.packet_length = 60;
+
+        tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
+        tracker.process_packet(reply, true);
+        let expected = FlowByteTotals {
+            egress_v4: 160,
+            ..FlowByteTotals::default()
+        };
+        assert_eq!(tracker.byte_totals(), expected);
+
+        tracker.cleanup_stale_flows(u64::MAX);
+        assert_eq!(sync_count(&tracker), 0);
+        assert_eq!(tracker.byte_totals(), expected);
     }
 
     #[test]
