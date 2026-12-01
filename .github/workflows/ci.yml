@@ -86,6 +86,9 @@ jobs:
       - name: cargo test default workspace members
         run: cargo test
 
+      - name: cargo test net-guardia-abi kernel parsers
+        run: cargo test -p net-guardia-abi --features user,kernel
+
       - name: cargo clippy default workspace members
         run: cargo clippy -- -D warnings
 
