@@ -12,7 +12,7 @@ use crate::domain::detection::log::MLLog;
 use crate::domain::detection::manifest::{OutputHeadSpec, StageKind, output_semantic_is_matrix};
 use crate::interface::detection::model_runtime::{ModelRuntime, ModelRuntimeLoader, RuntimeTensor};
 
-type OnnxRunnableModel = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
+type OnnxRunnableModel = Arc<TypedRunnableModel>;
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -89,7 +89,7 @@ impl OnnxModel {
         for head in output_heads {
             if output_semantic_is_matrix(&head.semantic) {
                 let view = output_at(&result, head.index, &self.name, &head.name)?
-                    .to_array_view::<f32>()
+                    .to_plain_array_view::<f32>()
                     .map_err(|e| MLError::RuntimeFailed(self.name.clone(), e))?;
                 let rows = collect_matrix_rows(view, row_count, &self.name, &head.name)?;
                 tensors.push(RuntimeTensor::Matrix {
@@ -118,7 +118,7 @@ impl OnnxModel {
             .run(tvec![input.clone().into_tensor().into()])
             .map_err(|e| MLError::RuntimeFailed(self.name.clone(), e))?;
         let output_view = output_at(&result, 0, &self.name, "autoencoder")?
-            .to_array_view::<f32>()
+            .to_plain_array_view::<f32>()
             .map_err(|e| MLError::RuntimeFailed(self.name.clone(), e))?;
         let output = output_view
             .into_dimensionality::<tract_ndarray::Ix2>()
@@ -163,7 +163,7 @@ fn collect_scalar_head(
     head_name: &str,
 ) -> Result<Vec<f32>, MLError> {
     let view = output_at(outputs, index, model_name, head_name)?
-        .to_array_view::<f32>()
+        .to_plain_array_view::<f32>()
         .map_err(|e| MLError::RuntimeFailed(model_name.to_string(), e))?;
     let values = view.as_slice().ok_or_else(|| {
         MLError::RuntimeFailed(model_name.to_string(), format!("{head_name} output is not contiguous"))
@@ -362,9 +362,13 @@ mod tests {
 
     use super::*;
 
+    fn workspace_model(file: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(file)
+    }
+
     #[test]
     fn introspect_v10_autoencoder_input_is_31() {
-        let ae_path = PathBuf::from("models/deep_autoencoder.onnx");
+        let ae_path = workspace_model("deep_autoencoder.onnx");
         if !ae_path.exists() {
             eprintln!("skipping: models/deep_autoencoder.onnx absent");
             return;
@@ -376,7 +380,7 @@ mod tests {
 
     #[test]
     fn introspect_v10_classifier_input_is_32() {
-        let cls_path = PathBuf::from("models/classifier.onnx");
+        let cls_path = workspace_model("classifier.onnx");
         if !cls_path.exists() {
             eprintln!("skipping: models/classifier.onnx absent");
             return;

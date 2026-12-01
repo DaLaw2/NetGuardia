@@ -16,7 +16,7 @@ aya-log = { version = "=0.4.0", default-features = false }
 network-types = { version = "0.2.0", default-features = false }
 
 # XDP
-xsk-rs = { version = "0.8.0", default-features = false }
+xsk-rs = { version = "0.11.0", default-features = false }
 libxdp-sys = { version = "0.2.4", features = ["use_cc_build", "use_precompiled_bpf"] }
 
 # Serialization
@@ -33,9 +33,8 @@ actix = "0.13.5"
 actix-web = "4.13.0"
 actix-cors = "0.7.1"
 actix-ws = "0.4.0"
-actix-multipart = "0.7"
-actix-files = "0.6"
-tokio-tungstenite = "0.29.0"
+actix-multipart = "0.8"
+actix-files = "0.7"
 zip = "9.0.5"
 
 # Logging / tracing
@@ -45,32 +44,30 @@ tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry"] }
 
 # ML
-tract-onnx = "0.22.1"
+tract-onnx = "0.23"
 
 # Utilities
-parking_lot = "0.12.5"
+parking_lot = "0.13"
 libc = { version = "0.2.183", default-features = false }
 thiserror = "2.0.18"
 futures-util = "0.3.32"
 crossbeam = "0.8.4"
 
 # System
-sysinfo = "0.39.0"
-maxminddb = "0.28.1"
+sysinfo = "0.40"
+maxminddb = "0.33"
 ipnetwork = "0.21.1"
-lru = "0.18.0"
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
-async-sqlite = { version = "0.5.7", default-features = false, features = ["bundled-sqlcipher"] }
-argon2 = "0.5"
+lru = "0.19"
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher"] }
+async-sqlite = { version = "0.7", default-features = false, features = ["bundled-sqlcipher"] }
+argon2 = "0.6.0"
 rand = "0.10.1"
-ed25519-dalek = { version = "2", features = ["std", "rand_core"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
 rust-embed = "8.11.0"
 mime_guess = "2.0.5"
 url = "2.5.8"
-toml = "1.0.7"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls"] }

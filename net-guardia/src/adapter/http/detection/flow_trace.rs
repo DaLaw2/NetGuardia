@@ -65,7 +65,7 @@ async fn download(
         Err(e) => return Ok(internal_error(format!("failed to inspect flow-trace file: {e}"))),
     }
 
-    let named = NamedFile::open_async(&file_path).await?;
+    let named = NamedFile::open(&file_path)?;
     Ok(named.into_response(&req))
 }
 
