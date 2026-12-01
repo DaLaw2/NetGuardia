@@ -12,6 +12,8 @@ pub struct SuricataConfig {
     pub binary_path: String,
     #[setting(key = "suricata_config_path", default = "/etc/netguardia/suricata.yaml", api = false)]
     pub config_path: String,
+    #[setting(key = "suricata_mirror_interface", default = "ngmirror0", api = false)]
+    pub mirror_interface: String,
     #[setting(key = "suricata_eve_log_path", default = "/var/log/netguardia/eve.json", api = false)]
     pub eve_log_path: String,
     #[setting(key = "suricata_auto_restart_on_crash", default = "true")]
@@ -34,6 +36,10 @@ pub struct SuricataConfig {
 
 impl SuricataConfig {
     pub fn validate(&self) -> Result<(), Error> {
+        require_config_field(
+            !self.mirror_interface.is_empty() && self.mirror_interface.len() < libc::IFNAMSIZ,
+            "suricata.mirror_interface",
+        )?;
         require_config_field(self.restart_backoff_secs > 0, "suricata.restart_backoff_secs")?;
         require_config_field(self.poll_interval_ms > 0, "suricata.poll_interval_ms")?;
         require_config_field(self.file_wait_interval_secs > 0, "suricata.file_wait_interval_secs")?;
