@@ -4,7 +4,6 @@ use rusqlite::{Transaction, params};
 use super::Database;
 use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::response::defaults::{DEFAULT_PLAYBOOKS, DefaultPlaybook};
 use crate::interface::response::playbook_data::{
     ActionInput, ActionView, ActiveBlockView, ConditionView, CreateConditionInput, CreatePlaybookInput, ExecutionView,
@@ -402,25 +401,12 @@ impl SoarBlockRepo for Database {
         self.delete_pending_unblock(id).await
     }
 
-    async fn commit_soar_block_to_db(
-        &self,
-        source_ip: &str,
-        ip_version: IpVersion,
-        playbook_id: i64,
-        expires_at: &str,
-    ) -> Result<i64, Error> {
-        self.commit_soar_block_to_db(source_ip, ip_version, playbook_id, expires_at)
-            .await
+    async fn commit_soar_block_to_db(&self, source_ip: &str, playbook_id: i64, expires_at: &str) -> Result<i64, Error> {
+        self.commit_soar_block_to_db(source_ip, playbook_id, expires_at).await
     }
 
-    async fn commit_soar_unblock_to_db(
-        &self,
-        soar_block_id: i64,
-        ip_version: IpVersion,
-        source_ip: &str,
-    ) -> Result<(), Error> {
-        self.commit_soar_unblock_to_db(soar_block_id, ip_version, source_ip)
-            .await
+    async fn is_source_ip_held(&self, source_ip: &str) -> Result<bool, Error> {
+        self.is_source_ip_held(source_ip).await
     }
 }
 

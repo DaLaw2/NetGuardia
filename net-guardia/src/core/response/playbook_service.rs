@@ -2,7 +2,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::common::error::Error;
-use crate::common::utils::ip_address::ip_version_from_str;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::response::error::SoarError;
@@ -91,13 +90,11 @@ impl PlaybookService {
             .await?
             .ok_or_else(|| SoarError::UnblockRuleNotFound(id))?;
         let source_ip = &block.source_ip;
-        let has_manual_rule = self.db.has_manual_acl_rule(source_ip).await?;
-        let ip_version = ip_version_from_str(source_ip)?;
-        self.db.commit_soar_unblock_to_db(id, ip_version, source_ip).await?;
+        self.db.mark_soar_block_unblocked(id).await?;
 
         self.soar_engine.decrement_block_count();
 
-        if has_manual_rule {
+        if self.db.is_source_ip_held(source_ip).await? {
             return Ok(());
         }
 
@@ -243,19 +240,12 @@ mod tests {
     async fn manual_unblock_preserves_manual_acl_in_data_plane() {
         let db = test_db().await;
         let block_id = db
-            .commit_soar_block_to_db(SOURCE_IP, IpVersion::V4, 1, ACTIVE_UNTIL)
+            .commit_soar_block_to_db(SOURCE_IP, 1, ACTIVE_UNTIL)
             .await
             .expect("soar block");
-        db.insert_acl_rule(
-            IpVersion::V4,
-            FlowDirection::Source,
-            ListType::Black,
-            SOURCE_IP,
-            0,
-            true,
-        )
-        .await
-        .expect("manual acl should preserve block");
+        db.insert_acl_rule(IpVersion::V4, FlowDirection::Source, ListType::Black, SOURCE_IP, 0)
+            .await
+            .expect("manual acl should preserve block");
         let access_control = Arc::new(MockAccessControl::default());
         let service = test_service(db.clone(), access_control.clone()).await;
 

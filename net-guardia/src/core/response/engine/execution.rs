@@ -79,6 +79,12 @@ impl SoarEngine {
                 continue;
             }
 
+            if matches!(self.db.is_source_ip_held(&pu.source_ip).await, Ok(true)) {
+                self.delete_pending_unblock_or_log(pu.id, &pu.source_ip, "source still held")
+                    .await;
+                continue;
+            }
+
             match self.access_control.unblock_ip(&pu.source_ip) {
                 Ok(()) => {
                     self.delete_pending_unblock_or_log(pu.id, &pu.source_ip, "successful retry")

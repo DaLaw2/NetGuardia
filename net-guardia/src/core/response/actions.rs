@@ -8,7 +8,6 @@ use tokio::task::spawn_blocking;
 
 use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
-use crate::common::utils::ip_address::ip_version_from_str;
 use crate::core::common::enforce_mode_handler::ENFORCE_LEVEL_ENFORCE;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::common::event::{DetectionDiagnostic, ThreatDetectedEvent};
@@ -145,12 +144,15 @@ impl SoarEngine {
         }
 
         let expires_str = block_expiry_string(ttl_secs)?;
-        let ip_version = ip_version_from_str(&event.source_ip)?;
         let commit_result = self
             .db
-            .commit_soar_block_to_db(&event.source_ip, ip_version, playbook_id, &expires_str)
+            .commit_soar_block_to_db(&event.source_ip, playbook_id, &expires_str)
             .await;
         if let Err(e) = commit_result {
+            if matches!(self.db.is_source_ip_held(&event.source_ip).await, Ok(true)) {
+                self.decrement_block_count();
+                return Err(e);
+            }
             let unblock_outcome = unblock_ip_blocking(Arc::clone(&self.access_control), event.source_ip.clone()).await;
             if let Err(unblock_err) = unblock_outcome {
                 log!(SoarLog::BlockRollbackUnblockFailed(

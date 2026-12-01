@@ -15,6 +15,7 @@ use crate::core::common::config_service::ConfigService;
 use crate::core::common::notification_service::NotificationService;
 use crate::core::data_plane::acl_service::AclService;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
+use crate::core::data_plane::http_filter_service::HttpFilterService;
 use crate::core::data_plane::rate_limit_service::RateLimitService;
 use crate::core::response::engine::{SoarEngine, SoarEngineDeps};
 use crate::core::response::playbook_service::PlaybookService;
@@ -28,6 +29,7 @@ use crate::interface::data_plane::acl::AclRepo;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
 use crate::interface::data_plane::enforcement::GeoEnforcementPort;
+use crate::interface::data_plane::enforcement::HttpFilterEnforcementPort;
 use crate::interface::data_plane::enforcement::RateLimitWritePort;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
@@ -86,6 +88,10 @@ pub async fn build_response(
         foundation.database.clone() as Arc<dyn DnsEnforcementPort>,
         dns_filter_port,
     ));
+    let http_filter_service = Arc::new(HttpFilterService::new(
+        foundation.database.clone() as Arc<dyn HttpFilterEnforcementPort>,
+        data_plane.ebpf_services.protocol_filter.clone(),
+    ));
     let rate_limit_service = Arc::new(RateLimitService::new(
         foundation.database.clone() as Arc<dyn RateLimitWritePort>,
         rate_limit_port,
@@ -113,6 +119,7 @@ pub async fn build_response(
     ));
 
     dns_filter_service.restore().await;
+    http_filter_service.restore().await;
     acl_service.restore().await;
     rate_limit_service.restore().await;
 
@@ -120,6 +127,7 @@ pub async fn build_response(
         acl_service,
         config_service,
         dns_filter_service,
+        http_filter_service,
         notification_service,
         playbook_service,
         rate_limit_service,
