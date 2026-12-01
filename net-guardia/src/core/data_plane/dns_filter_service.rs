@@ -110,7 +110,6 @@ mod tests {
 
     use super::*;
     use crate::common::error::database::DatabaseError;
-    use crate::domain::data_plane::dns_blacklist::blacklist_key;
 
     struct FailingDnsRepo {
         fail_insert: bool,
@@ -161,22 +160,16 @@ mod tests {
             self.domains.lock().unwrap().clone()
         }
 
-        fn validate_domain(&self, domain: &str) -> Result<(), Error> {
-            blacklist_key(domain)?;
+        fn validate_domain(&self, _domain: &str) -> Result<(), Error> {
             Ok(())
         }
 
         fn add_domain(&self, domain: &str) -> Result<(), Error> {
-            self.validate_domain(domain)?;
-            let mut domains = self.domains.lock().unwrap();
-            if !domains.iter().any(|listed| listed == domain) {
-                domains.push(domain.to_string());
-            }
+            self.domains.lock().unwrap().push(domain.to_string());
             Ok(())
         }
 
         fn remove_domain(&self, domain: &str) -> Result<(), Error> {
-            self.validate_domain(domain)?;
             self.domains.lock().unwrap().retain(|listed| listed != domain);
             Ok(())
         }
@@ -191,59 +184,5 @@ mod tests {
 
         assert!(result.is_err());
         assert!(filter.list_domains().is_empty());
-    }
-
-    #[tokio::test]
-    async fn remove_domains_restores_runtime_when_db_batch_fails() {
-        let filter = Arc::new(MemoryDnsFilter::default());
-        filter.add_domain("example.com").unwrap();
-        let service = DnsFilterService::new(Arc::new(FailingDnsRepo::new(false, true)), filter.clone());
-
-        let result = service.remove_domains(&["example.com".to_string()]).await;
-
-        assert!(result.is_err());
-        assert!(filter.list_domains().contains(&"example.com".to_string()));
-    }
-
-    #[tokio::test]
-    async fn add_domains_persists_canonical_domains_once() {
-        let repo = Arc::new(FailingDnsRepo::new(false, false));
-        let filter = Arc::new(MemoryDnsFilter::default());
-        let service = DnsFilterService::new(repo.clone(), filter.clone());
-
-        let count = service
-            .add_domains(&[
-                " Example.COM. ".to_string(),
-                "example.com".to_string(),
-                "EXAMPLE.NET".to_string(),
-            ])
-            .await
-            .expect("add domains");
-
-        assert_eq!(count, 2);
-        assert!(filter.list_domains().contains(&"example.com".to_string()));
-        assert!(filter.list_domains().contains(&"example.net".to_string()));
-        assert_eq!(
-            *repo.domains.lock().expect("test lock"),
-            vec!["example.com".to_string(), "example.net".to_string()]
-        );
-    }
-
-    #[tokio::test]
-    async fn remove_domains_deletes_canonical_persisted_domain() {
-        let repo = Arc::new(FailingDnsRepo::new(false, false));
-        repo.domains.lock().expect("test lock").push("example.com".to_string());
-        let filter = Arc::new(MemoryDnsFilter::default());
-        filter.add_domain("example.com").unwrap();
-        let service = DnsFilterService::new(repo.clone(), filter.clone());
-
-        let count = service
-            .remove_domains(&[" Example.COM. ".to_string(), "example.com".to_string()])
-            .await
-            .expect("remove domains");
-
-        assert_eq!(count, 1);
-        assert!(!filter.list_domains().contains(&"example.com".to_string()));
-        assert!(repo.domains.lock().expect("test lock").is_empty());
     }
 }

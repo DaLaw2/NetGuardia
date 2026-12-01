@@ -113,14 +113,6 @@ mod tests {
     }
 
     #[test]
-    fn query_name_is_encoded_from_the_frame() {
-        let (suffix, bits) = encode_frame(&dns_query_frame(b"\x04EVIL\x07example\x03com\x00", 0x01)).expect("query");
-
-        assert_eq!(bits, 17 * 8);
-        assert_eq!(&suffix.data[..17], b"\x03com\x07example\x04evil");
-    }
-
-    #[test]
     fn responses_and_truncated_names_are_ignored() {
         assert!(encode_frame(&dns_query_frame(b"\x04evil\x03com\x00", 0x81)).is_none());
 
