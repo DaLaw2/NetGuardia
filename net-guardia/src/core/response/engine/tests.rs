@@ -1,50 +1,54 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use parking_lot::Mutex;
+use tokio::task::JoinSet;
 
 use super::*;
 use crate::adapter::persistence::Database;
 use crate::core::common::config_loader::{load_app_config, seed_config_defaults};
-use crate::domain::common::config::notification::SmtpConfig;
 use crate::domain::common::event::{DetectionSource, ThreatDetectedEvent};
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::detection::attack_type::CanonicalAttackType;
+use crate::domain::notification::alert::AlertRequest;
 use crate::domain::response::condition::{ConditionType, PlaybookCondition};
+use crate::domain::response::outcome::{FallbackOutcome, ThreatHandleOutcome};
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
-use crate::interface::reporting::email_sender::{
-    EmailSender as EmailSenderTrait, EmailSenderFactory as EmailSenderFactoryTrait,
-};
+use crate::interface::response::alert_dispatch::AlertDispatchPort;
 use crate::interface::response::playbook_data::{ActionInput, CreatePlaybookInput};
 use crate::interface::response::soar::PlaybookRepo;
-use crate::interface::response::webhook_sender::WebhookSender as WebhookSenderTrait;
-use crate::interface::system::secret_store::SecretStorePort;
 
 impl SoarEngine {
     fn evaluate_conditions(&self, pb: &Playbook, event: &ThreatDetectedEvent) -> bool {
         self.matcher.evaluate_conditions(pb, event)
     }
-}
 
-struct NoopEmailSenderFactory;
-
-#[async_trait::async_trait]
-impl EmailSenderFactoryTrait for NoopEmailSenderFactory {
-    async fn build_smtp_sender(
-        &self,
-        _cfg: &SmtpConfig,
-        _secrets: Option<&dyn SecretStorePort>,
-    ) -> Result<Option<Box<dyn EmailSenderTrait>>, Error> {
-        Ok(None)
+    fn find_matching_playbooks(&self, event: &ThreatDetectedEvent) -> Vec<Arc<Playbook>> {
+        self.matcher
+            .triggered_playbooks(event)
+            .into_iter()
+            .filter(|pb| self.evaluate_conditions(pb, event))
+            .collect()
     }
 }
 
-struct NoopWebhookSender;
+struct NoopAlertDispatch;
 
-#[async_trait::async_trait]
-impl WebhookSenderTrait for NoopWebhookSender {
-    async fn post_json(&self, _url: &str, _timeout_secs: u64, _payload: &serde_json::Value) -> Result<u16, Error> {
-        Ok(200)
+impl AlertDispatchPort for NoopAlertDispatch {
+    fn dispatch(&self, _request: AlertRequest) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct CountingAlertDispatch {
+    dispatched: AtomicUsize,
+}
+
+impl AlertDispatchPort for CountingAlertDispatch {
+    fn dispatch(&self, _request: AlertRequest) -> Result<(), Error> {
+        self.dispatched.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -87,6 +91,13 @@ async fn test_db() -> Arc<Database> {
 }
 
 async fn test_engine(ac: Arc<dyn AccessControlPort>) -> SoarEngine {
+    test_engine_with_dispatch(ac, Arc::new(NoopAlertDispatch)).await
+}
+
+async fn test_engine_with_dispatch(
+    ac: Arc<dyn AccessControlPort>,
+    alert_dispatch: Arc<dyn AlertDispatchPort>,
+) -> SoarEngine {
     let db = test_db().await;
     db.seed_default_playbooks().await.ok();
     db.set_config_value("enforce_mode", "enforce").await.ok();
@@ -98,13 +109,9 @@ async fn test_engine(ac: Arc<dyn AccessControlPort>) -> SoarEngine {
         db: db as Arc<dyn SoarControlRepo>,
         config,
         access_control: ac,
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch,
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create SOAR engine")
@@ -205,13 +212,9 @@ async fn recover_active_blocks_uses_port() {
         db: db as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock.clone(),
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -242,13 +245,9 @@ async fn recover_logs_warning_on_failure() {
         db: db as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock.clone(),
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -274,13 +273,9 @@ async fn recover_pending_unblocks_removes_successful_retry() {
         db: db.clone() as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock.clone(),
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -311,13 +306,9 @@ async fn recover_pending_unblocks_increments_failed_retry() {
         db: db.clone() as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock.clone(),
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -345,13 +336,9 @@ async fn exhausted_pending_unblock_remains_durable_but_is_not_retried() {
         db: db.clone() as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock.clone(),
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -466,13 +453,9 @@ async fn whitelist_prevents_execution() {
         db: db as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock.clone(),
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -538,13 +521,9 @@ async fn reload_cache_loads_playbooks_via_join() {
         db: db.clone() as Arc<dyn SoarControlRepo>,
         config,
         access_control: mock,
-        alert_notifier: None,
-        geoip: None,
+        alert_dispatch: Arc::new(NoopAlertDispatch),
         rate_limit: None,
         enforce_level_cache: cache,
-        secrets: None,
-        email_sender_factory: Arc::new(NoopEmailSenderFactory),
-        webhook_sender: Arc::new(NoopWebhookSender),
     })
     .await
     .expect("Failed to create engine");
@@ -628,21 +607,22 @@ async fn fallback_does_not_record_cooldown_when_block_fails() {
     let engine = test_engine(mock.clone()).await;
     let event = test_event(0.95, None, "1.2.3.4", false);
 
-    engine
+    let failed = engine
         .execute_fallback(&event)
         .await
         .expect("fallback should persist execution");
-
-    assert!(
-        !engine.is_cooldown_active(-1, &event.source_ip, 60),
-        "failed fallback block must not suppress a later retry"
-    );
+    assert_eq!(failed, FallbackOutcome::BlockFailed);
 
     mock.should_fail.store(false, Ordering::SeqCst);
-    engine
+    let retried = engine
         .execute_fallback(&event)
         .await
         .expect("retry should run after failure");
+    assert_eq!(
+        retried,
+        FallbackOutcome::Blocked,
+        "failed fallback block must not suppress a later retry"
+    );
 
     assert_eq!(mock.blocked_ips.lock().as_slice(), &[event.source_ip]);
 }
@@ -769,4 +749,76 @@ async fn frequency_condition_counts_events() {
     assert!(!engine.evaluate_conditions(&pb, &event));
     assert!(!engine.evaluate_conditions(&pb, &event));
     assert!(engine.evaluate_conditions(&pb, &event));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_identical_alerts_within_cooldown_dispatch_once() {
+    let dispatch = Arc::new(CountingAlertDispatch::default());
+    let engine = Arc::new(test_engine_with_dispatch(Arc::new(MockAccessControl::new()), dispatch.clone()).await);
+    let playbook = Arc::new(Playbook {
+        actions: vec![PlaybookAction {
+            action_order: 1,
+            action_type: ActionType::SendTelegram,
+            params: PlaybookActionParams::default(),
+        }],
+        ..make_playbook(Vec::new())
+    });
+    let event = test_event(0.95, None, "198.51.100.9", false);
+
+    let mut tasks = JoinSet::new();
+    for _ in 0..16 {
+        let engine = Arc::clone(&engine);
+        let playbook = Arc::clone(&playbook);
+        let event = event.clone();
+        tasks.spawn(async move { engine.execute_playbook(&playbook, &event).await });
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.expect("task").expect("playbook execution");
+    }
+
+    assert_eq!(dispatch.dispatched.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn low_confidence_untriggered_event_is_not_blocked() {
+    let mock = Arc::new(MockAccessControl::new());
+    let engine = test_engine(mock.clone()).await;
+    engine.matcher.playbooks.store(Arc::new(Vec::new()));
+    let min = engine.matcher.config.load().soar.fallback_min_confidence;
+    let event = test_event(min - 0.1, None, "1.2.3.4", false);
+
+    let outcome = engine.handle_threat_event(&event).await.expect("handle event");
+
+    assert_eq!(
+        outcome,
+        ThreatHandleOutcome::Fallback {
+            outcome: FallbackOutcome::BelowConfidence
+        }
+    );
+    assert!(mock.blocked_ips.lock().is_empty());
+}
+
+#[tokio::test]
+async fn triggered_playbook_with_unmet_conditions_skips_fallback() {
+    let mock = Arc::new(MockAccessControl::new());
+    let engine = test_engine(mock.clone()).await;
+    let pb = Playbook {
+        trigger_event: CanonicalAttackType::BruteForce,
+        ..make_playbook(vec![PlaybookCondition {
+            condition_type: ConditionType::Frequency,
+            operator: ">=".to_string(),
+            value: "5".to_string(),
+            value2: Some("60".to_string()),
+        }])
+    };
+    engine.matcher.playbooks.store(Arc::new(vec![Arc::new(pb)]));
+    let event = ThreatDetectedEvent {
+        attack_type: CanonicalAttackType::BruteForce.as_str().to_string(),
+        ..test_event(0.95, None, "1.2.3.4", false)
+    };
+
+    let outcome = engine.handle_threat_event(&event).await.expect("handle event");
+
+    assert_eq!(outcome, ThreatHandleOutcome::ConditionsNotMet);
+    assert!(mock.blocked_ips.lock().is_empty());
 }

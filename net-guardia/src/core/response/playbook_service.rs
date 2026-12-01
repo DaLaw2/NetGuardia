@@ -151,14 +151,12 @@ mod tests {
     use crate::adapter::persistence::Database;
     use crate::core::common::config_loader::{load_app_config, seed_config_defaults};
     use crate::core::response::engine::SoarEngineDeps;
-    use crate::domain::common::config::notification::SmtpConfig;
     use crate::domain::data_plane::acl_rule::AclRuleView;
     use crate::domain::data_plane::direction::FlowDirection;
     use crate::domain::data_plane::ip_version::IpVersion;
     use crate::domain::data_plane::list_type::ListType;
-    use crate::interface::reporting::email_sender::{EmailSender, EmailSenderFactory};
-    use crate::interface::response::webhook_sender::WebhookSender;
-    use crate::interface::system::secret_store::SecretStorePort;
+    use crate::domain::notification::alert::AlertRequest;
+    use crate::interface::response::alert_dispatch::AlertDispatchPort;
 
     const SOURCE_IP: &str = "198.51.100.10";
     const ACTIVE_UNTIL: &str = "2999-01-01 00:00:00";
@@ -179,25 +177,11 @@ mod tests {
         }
     }
 
-    struct NoopEmailSenderFactory;
+    struct NoopAlertDispatch;
 
-    #[async_trait::async_trait]
-    impl EmailSenderFactory for NoopEmailSenderFactory {
-        async fn build_smtp_sender(
-            &self,
-            _cfg: &SmtpConfig,
-            _secrets: Option<&dyn SecretStorePort>,
-        ) -> Result<Option<Box<dyn EmailSender>>, Error> {
-            Ok(None)
-        }
-    }
-
-    struct NoopWebhookSender;
-
-    #[async_trait::async_trait]
-    impl WebhookSender for NoopWebhookSender {
-        async fn post_json(&self, _url: &str, _timeout_secs: u64, _payload: &serde_json::Value) -> Result<u16, Error> {
-            Ok(200)
+    impl AlertDispatchPort for NoopAlertDispatch {
+        fn dispatch(&self, _request: AlertRequest) -> Result<(), Error> {
+            Ok(())
         }
     }
 
@@ -216,13 +200,9 @@ mod tests {
                 db: db_repo.clone(),
                 config: Arc::new(ArcSwap::from_pointee(cfg)),
                 access_control: access_control_port.clone(),
-                alert_notifier: None,
-                geoip: None,
+                alert_dispatch: Arc::new(NoopAlertDispatch),
                 rate_limit: None,
                 enforce_level_cache: Arc::new(std::sync::atomic::AtomicU8::new(2)),
-                secrets: None,
-                email_sender_factory: Arc::new(NoopEmailSenderFactory),
-                webhook_sender: Arc::new(NoopWebhookSender),
             })
             .await
             .expect("soar engine"),

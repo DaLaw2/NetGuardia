@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use macros::log;
 
 use crate::core::response::frequency::FrequencyTracker;
@@ -52,12 +53,11 @@ impl PlaybookMatcher {
         }
     }
 
-    pub fn find_matching_playbooks(&self, event: &ThreatDetectedEvent) -> Vec<Arc<Playbook>> {
+    pub fn triggered_playbooks(&self, event: &ThreatDetectedEvent) -> Vec<Arc<Playbook>> {
         self.playbooks
             .load()
             .iter()
             .filter(|pb| pb.matches_trigger(event))
-            .filter(|pb| self.evaluate_conditions(pb, event))
             .cloned()
             .collect()
     }
@@ -118,35 +118,45 @@ impl PlaybookMatcher {
         result.met
     }
 
-    pub fn is_cooldown_active(&self, playbook_id: i64, source_ip: &str, cooldown_secs: i64) -> bool {
+    pub fn try_claim_cooldown(&self, playbook_id: i64, source_ip: &str, cooldown_secs: i64) -> Option<Instant> {
         let key = CooldownKey {
             playbook_id,
             source_ip: source_ip.to_string(),
         };
-        if let Some(last_exec) = self.cooldowns.get(&key) {
-            let elapsed = last_exec.elapsed();
-            if elapsed.as_secs() < cooldown_secs.max(0) as u64 {
-                return true;
+        let window = Duration::from_secs(u64::try_from(cooldown_secs).unwrap_or(0));
+        let now = Instant::now();
+        match self.cooldowns.entry(key) {
+            Entry::Occupied(mut last_exec) => {
+                if now.saturating_duration_since(*last_exec.get()) < window {
+                    return None;
+                }
+                last_exec.insert(now);
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(now);
             }
         }
-        false
+        Some(now)
     }
 
-    pub fn record_cooldown(&self, playbook_id: i64, source_ip: &str) {
+    pub fn release_cooldown(&self, playbook_id: i64, source_ip: &str, claimed_at: Instant) {
         let key = CooldownKey {
             playbook_id,
             source_ip: source_ip.to_string(),
         };
-        self.cooldowns.insert(key, Instant::now());
+        self.cooldowns.remove_if(&key, |_, last_exec| *last_exec == claimed_at);
     }
 
     pub fn cleanup_expired_cooldowns(&self) {
-        let default_cooldown_expiry = self.config.load().soar.default_cooldown_expiry_secs;
+        let cfg = self.config.load();
+        let default_cooldown_expiry = cfg.soar.default_cooldown_expiry_secs;
         let max_cooldown_secs = self
             .playbooks
             .load()
             .iter()
-            .map(|p| p.cooldown_secs.max(0) as u64)
+            .map(|p| p.cooldown_secs)
+            .chain([cfg.soar.fallback_cooldown_secs])
+            .map(|secs| u64::try_from(secs).unwrap_or(0))
             .max()
             .unwrap_or(default_cooldown_expiry);
         let expiry = Duration::from_secs(max_cooldown_secs.saturating_mul(2).max(default_cooldown_expiry));
@@ -432,5 +442,32 @@ mod dry_run_tests {
         let result = simulate_playbook(&pb, &ev, 0.95);
         assert!(result.has_frequency_condition);
         assert!(!result.would_fire);
+    }
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::*;
+
+    #[test]
+    fn cooldown_purge_keeps_fallback_claims_within_fallback_cooldown() {
+        let mut cfg = AppConfig::defaults();
+        cfg.soar.default_cooldown_expiry_secs = 60;
+        cfg.soar.fallback_cooldown_secs = 600;
+        let matcher = PlaybookMatcher::new(Arc::new(ArcSwap::from_pointee(cfg)), 10, 10, 60);
+        let claimed_at = Instant::now()
+            .checked_sub(Duration::from_secs(300))
+            .expect("monotonic clock past 300s");
+        matcher.cooldowns.insert(
+            CooldownKey {
+                playbook_id: -1,
+                source_ip: "198.51.100.1".to_string(),
+            },
+            claimed_at,
+        );
+
+        matcher.cleanup_expired_cooldowns();
+
+        assert!(matcher.try_claim_cooldown(-1, "198.51.100.1", 600).is_none());
     }
 }

@@ -27,6 +27,9 @@ loggable! {
         #[error("No matching playbook for event type '{attack_type}', executing fallback")]
         FallbackTriggered { attack_type: String } => tracing::Level::DEBUG,
 
+        #[error("Fallback skipped for IP {ip} ({attack_type}): confidence {confidence:.2} below {min_confidence:.2}")]
+        FallbackBelowConfidence { ip: String, attack_type: String, confidence: f32, min_confidence: f32 } => tracing::Level::DEBUG,
+
         #[error("Cooldown active for playbook '{name}' and IP {source_ip}")]
         CooldownActive { name: String, source_ip: String } => tracing::Level::DEBUG,
 
@@ -41,9 +44,6 @@ loggable! {
 
         #[error("Telegram notification sent")]
         TelegramSent => tracing::Level::INFO,
-
-        #[error("Telegram not configured, skipping send_telegram action")]
-        TelegramNotConfigured => tracing::Level::DEBUG,
 
         #[error("SOAR fallback executed for IP {ip} (no matching playbook)")]
         FallbackExecuted { ip: String } => tracing::Level::INFO,

@@ -47,5 +47,17 @@ traceable! {
         #[no_source]
         #[error("Notification config missing required field: {field}")]
         MissingConfigField { field: String } => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Alert dispatch queue full, dropping {channel} alert")]
+        DispatchQueueFull { channel: String } => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Alert delivery worker stopped, dropping {channel} alert")]
+        DispatchClosed { channel: String } => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("Webhook returned non-success HTTP status: {status}")]
+        WebhookHttpStatus { status: u16 } => tracing::Level::WARN,
     }
 }

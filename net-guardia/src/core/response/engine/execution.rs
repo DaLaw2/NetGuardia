@@ -13,15 +13,24 @@ impl SoarEngine {
     }
 
     pub async fn handle_threat_event(&self, event: &ThreatDetectedEvent) -> Result<ThreatHandleOutcome, Error> {
-        let matching = self.find_matching_playbooks(event);
+        let triggered = self.matcher.triggered_playbooks(event);
 
-        if matching.is_empty() {
+        if triggered.is_empty() {
             if !event.source_ip.is_empty() {
                 log!(SoarLog::FallbackTriggered(event.attack_type.clone()));
                 let outcome = self.execute_fallback(event).await?;
                 return Ok(ThreatHandleOutcome::Fallback { outcome });
             }
             return Ok(ThreatHandleOutcome::NoSourceIp);
+        }
+
+        let matching: Vec<_> = triggered
+            .into_iter()
+            .filter(|playbook| self.matcher.evaluate_conditions(playbook, event))
+            .collect();
+
+        if matching.is_empty() {
+            return Ok(ThreatHandleOutcome::ConditionsNotMet);
         }
 
         let mut errors = 0;
