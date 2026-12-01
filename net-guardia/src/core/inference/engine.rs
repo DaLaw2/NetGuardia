@@ -83,8 +83,6 @@ impl Engine {
         }
     }
 
-    /// The single flow table shared by every XSK queue. Both directions of a flow may arrive on
-    /// different hardware queues of different NICs, so per-queue tables would split them.
     pub fn tracker(&self) -> &Arc<FlowTracker> {
         &self.tracker
     }

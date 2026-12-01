@@ -205,11 +205,7 @@ pub fn aya_log_init(ingress_ebpf: &mut Ebpf, egress_ebpf: &mut Ebpf) -> Result<(
     Ok(())
 }
 
-/// Keeps the logger alive and drains its ring buffer. The logger owns the log map's FD: dropping
-/// it closes the map before the XDP programs that reference it are loaded, and loading fails.
 fn spawn_log_reader<L: Log + Send + 'static>(logger: EbpfLogger<L>) -> Result<(), EbpfError> {
-    // SAFETY: the logger owns its map FD for as long as the AsyncFd holds it, and flush() only
-    // reads records; it never closes or replaces the descriptor.
     let mut log_fd = unsafe { AsyncFd::register_with_interest(logger, Interest::READABLE) }
         .map_err(|err| EbpfError::LoggerRegisterFailed(io::Error::from(err)))?;
     tokio::spawn(async move {

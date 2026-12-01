@@ -95,11 +95,6 @@ impl XskManager {
         }
     }
 
-    /// Binds one AF_XDP socket to every RX queue of both NICs. XDP redirects each frame to the
-    /// socket of the queue it arrived on (the kernel drops frames redirected to a socket bound to
-    /// any other queue), and a socket forwards to the opposite NIC's socket with the same index,
-    /// wrapping when the two NICs expose different queue counts. All sockets feed one shared
-    /// flow table, so a flow whose directions land on different queues is still tracked whole.
     pub fn run(
         &self,
         sink: Option<Arc<dyn PacketSink>>,
@@ -113,7 +108,6 @@ impl XskManager {
         let ingress_queues = rx_queue_count(&network.ingress_ifname)?;
         let egress_queues = rx_queue_count(&network.egress_ifname)?;
 
-        // Channel k carries the frames socket k of that NIC transmits.
         let ingress_tx: Vec<_> = (0..ingress_queues).map(|_| bounded(network.channel_size)).collect();
         let egress_tx: Vec<_> = (0..egress_queues).map(|_| bounded(network.channel_size)).collect();
 
@@ -158,7 +152,6 @@ impl XskManager {
     }
 }
 
-/// Number of RX queues the kernel exposes for `ifname` (combined channels on most NICs).
 fn rx_queue_count(ifname: &str) -> Result<u32, Error> {
     let dir = Path::new("/sys/class/net").join(ifname).join("queues");
     let entries = fs::read_dir(&dir).map_err(|e| EbpfError::QueueCountUnavailable(ifname.to_string(), e))?;

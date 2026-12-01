@@ -30,7 +30,6 @@ pub fn net_guardia(ctx: XdpContext) -> u32 {
     if is_dropped(&ctx) {
         return xdp_action::XDP_DROP;
     }
-    // An XSK socket only accepts frames from the hardware queue it is bound to.
     let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match EGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
@@ -38,8 +37,6 @@ pub fn net_guardia(ctx: XdpContext) -> u32 {
     }
 }
 
-/// Drops blacklisted DNS queries, and frames whose header chain hides the L4 header from the
-/// DNS check.
 #[inline(always)]
 fn is_dropped(ctx: &XdpContext) -> bool {
     let Some(ptr) = PARSED_PACKET.get_ptr_mut(0) else {

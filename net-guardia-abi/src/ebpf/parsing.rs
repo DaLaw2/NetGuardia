@@ -10,34 +10,19 @@ use crate::define::offset::*;
 use crate::model::ip_address::IpVersion;
 use crate::model::parsed_packet::ParsedPacket;
 
-/// How much of a parsed frame the filter stages can trust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderChain {
-    /// Every header up to the upper-layer protocol was parsed. `protocol` is the upper-layer
-    /// protocol; ports, TCP flags and the payload offset are set only when a TCP/UDP header was
-    /// parsed, so non-first fragments and other protocols carry zeroes there.
     Complete,
-    /// The header chain could not be followed to the upper-layer header within the frame,
-    /// `MAX_IPV6_EXT_HEADERS` or `MAX_PAYLOAD_OFFSET`, or a first fragment does not hold the
-    /// whole TCP/UDP header. Port and payload checks cannot see the real L4 header, so callers
-    /// drop the frame. Addresses are filled; L4 fields are zeroed.
     Truncated,
 }
 
-/// Fragment position of an IP packet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fragment {
-    /// Unfragmented, or an atomic fragment (offset 0 without the more-fragments flag).
     Whole,
-    /// Offset 0 with the more-fragments flag: carries the L4 header, but not the whole datagram.
     First,
-    /// Offset != 0: carries no L4 header, so its first bytes must not be read as ports.
     NonFirst,
 }
 
-/// Parses the frame between `start` and `end` into `target`. Returns `None` for frames that are
-/// not IPv4/IPv6 or whose fixed IP header is malformed.
-///
 /// # Safety
 ///
 /// `start..end` must be the readable bytes of one frame and `target` must be valid for writes.
@@ -52,8 +37,6 @@ pub unsafe fn parse_packet(start: usize, end: usize, target: *mut ParsedPacket) 
     }
 }
 
-/// Skips up to `MAX_VLAN_TAGS` 802.1Q/802.1ad tags so tagged frames are filtered like untagged
-/// ones instead of bypassing every stage.
 #[inline(always)]
 fn l3_header(start: usize, end: usize) -> Option<(u16, usize)> {
     if start + ETHER_HEADER_END > end {
@@ -148,13 +131,6 @@ unsafe fn parse_ipv6_packet(
     }
 }
 
-/// Follows the extension-header chain starting at `ext_start` and returns the upper-layer
-/// protocol, the offset of its header and the fragment position, or `None` when the chain does
-/// not end within the frame, `MAX_IPV6_EXT_HEADERS` headers or `MAX_PAYLOAD_OFFSET`. A non-first
-/// fragment ends the walk at its fragment header: the protocol is the one that header names.
-///
-/// Each iteration only branches on the header type and on bounds checks, and the offset stays
-/// below `MAX_PAYLOAD_OFFSET` plus one header, so the verifier sees a small, bounded state set.
 #[inline(always)]
 fn walk_ipv6_ext_headers(start: usize, end: usize, ext_start: usize, first: u8) -> Option<(u8, usize, Fragment)> {
     let mut next_hdr = first;
@@ -164,7 +140,6 @@ fn walk_ipv6_ext_headers(start: usize, end: usize, ext_start: usize, first: u8) 
         if !is_ipv6_ext_header(next_hdr) {
             return Some((next_hdr, offset, fragment));
         }
-        // Every extension header is at least 8 bytes, so one check covers all fields read here.
         let header = checked_ptr(start, end, offset, IPV6_EXT_HEADER_MIN_LEN)?;
         let (header_next, hdr_ext_len, fragment_field) = unsafe {
             let bytes = &*(header as *const [u8; IPV6_EXT_HEADER_MIN_LEN]);
@@ -192,10 +167,6 @@ fn walk_ipv6_ext_headers(start: usize, end: usize, ext_start: usize, first: u8) 
     Some((next_hdr, offset, fragment))
 }
 
-/// A malformed or unknown L4 header leaves ports/flags zeroed instead of failing the whole
-/// parse, so address-based ACL, geo and rate-limit rules still apply to the packet. Only a first
-/// fragment that cannot hold its TCP/UDP header, or a payload past `MAX_PAYLOAD_OFFSET`, is
-/// truncated: there the real ports would only appear after reassembly.
 #[inline(always)]
 unsafe fn fill_l4(
     start: usize,
@@ -305,8 +276,6 @@ unsafe fn parse_tcp(
     }
 }
 
-/// In a first fragment the UDP length covers the whole datagram, so it may exceed the bytes this
-/// fragment carries; the payload length is then limited to those bytes.
 #[inline(always)]
 unsafe fn parse_udp(
     start: usize,
@@ -334,13 +303,6 @@ unsafe fn parse_udp(
     ))
 }
 
-/// Returns `start + offset` when `len` bytes are readable there; `len` must be at least 2.
-///
-/// The verifier only trusts loads through the register it saw compared against `data_end`. With
-/// a variable `offset` inside a loop, LLVM hoists `start + k` and rebuilds the load address from
-/// a different base, so the load register never gets a range. Passing the pointer through a
-/// volatile stack slot pins one register for both the check and the loads. `len == 1` is not
-/// enough: LLVM rewrites `ptr + 1 > end` to `ptr >= end`, which grants no range.
 #[inline(always)]
 fn checked_ptr(start: usize, end: usize, offset: usize, len: usize) -> Option<usize> {
     let slot = start + offset;
@@ -444,7 +406,6 @@ mod tests {
         frame
     }
 
-    /// IPv6 frame whose payload is `ext` followed by `l4`; `first` is the IPv6 next header.
     fn ipv6_frame(first: u8, ext: &[u8], l4: &[u8]) -> Vec<u8> {
         let mut frame = vec![0u8; ETHER_HEADER_END + IPV6_HEADER_LEN];
         frame[ETHER_TYPE_OFFSET..ETHER_TYPE_OFFSET + 2].copy_from_slice(&ETHER_TYPE_IPV6.to_be_bytes());
@@ -461,7 +422,6 @@ mod tests {
         frame
     }
 
-    /// Options-style extension header (HBH, Routing, DestOpts) of `8 * (len_units + 1)` bytes.
     fn ext_header(next: u8, len_units: u8) -> Vec<u8> {
         let mut header = vec![0u8; 8 * (len_units as usize + 1)];
         header[0] = next;
@@ -478,7 +438,6 @@ mod tests {
     }
 
     fn auth_header(next: u8) -> Vec<u8> {
-        // 12-byte ICV: Payload Len = (24 / 4) - 2.
         let mut header = vec![0u8; 24];
         header[0] = next;
         header[1] = 4;

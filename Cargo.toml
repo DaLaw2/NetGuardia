@@ -8,10 +8,6 @@ default-members = ["net-guardia", "net-guardia-abi", "net-guardia-cli"]
 net-guardia-abi = { path = "net-guardia-abi" }
 macros = { path = "macros" }
 
-# eBPF: the aya crates are pinned exactly and bumped together. Their transitive crates
-# (aya-ebpf-bindings, aya-ebpf-cty, aya-obj, aya-log-common, ...) are held by Cargo.lock; an
-# unreviewed `cargo update` once pulled aya-ebpf-bindings 0.1.2 under aya-ebpf 0.1.1 and broke the
-# eBPF build. After any update touching them, run the E2E gate so the verifier loads the programs.
 aya-ebpf = { version = "=0.3.0", default-features = false }
 aya-log-ebpf = { version = "=0.3.0", default-features = false }
 
@@ -44,7 +40,6 @@ zip = "9.0.5"
 
 # Logging / tracing
 tracing = "0.1.44"
-# Only to name aya-log's logger type; application logging goes through tracing.
 log = { version = "0.4.35", default-features = false }
 tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry"] }

@@ -18,10 +18,6 @@ const UDP_HEADER_LEN: u16 = 8;
 const PROTO_TCP: u8 = 6;
 const PROTO_UDP: u8 = 17;
 
-/// Parses a TCP/UDP frame into a flow packet and returns it with the payload offset. Frames
-/// without a usable TCP/UDP header (other protocols, non-first fragments, IPv6 header chains the
-/// XDP parser reports as truncated) yield `None`. Extension headers and fragments are interpreted
-/// exactly like `net_guardia_abi::ebpf::parsing`, through the shared `ip_header` definitions.
 pub fn parse_packet_at(packet_data: &[u8], timestamp_us: u64) -> Option<(UserPacket, usize)> {
     match l3_header(packet_data)? {
         (ETHER_TYPE_IPV4, l3_start) => parse_ipv4(packet_data, l3_start, timestamp_us),
@@ -30,8 +26,6 @@ pub fn parse_packet_at(packet_data: &[u8], timestamp_us: u64) -> Option<(UserPac
     }
 }
 
-/// Returns the encapsulated EtherType and the L3 header offset, skipping up to
-/// `MAX_VLAN_TAGS` 802.1Q/802.1ad tags exactly like the XDP parser does.
 pub fn l3_header(frame: &[u8]) -> Option<(u16, usize)> {
     if frame.len() < ETHER_HEADER_END {
         return None;
@@ -133,9 +127,6 @@ fn parse_ipv6(packet_data: &[u8], l3_start: usize, timestamp_us: u64) -> Option<
     Some((packet, payload_start))
 }
 
-/// Userspace twin of the XDP extension-header walk: returns the upper-layer protocol, its header
-/// offset and whether the packet is a first fragment, or `None` for truncated chains and
-/// non-first fragments.
 fn walk_ipv6_ext_headers(frame: &[u8], ext_start: usize, first: u8) -> Option<(u8, usize, bool)> {
     let mut next_hdr = first;
     let mut offset = ext_start;
@@ -161,8 +152,6 @@ fn walk_ipv6_ext_headers(frame: &[u8], ext_start: usize, first: u8) -> Option<(u
     (!is_ipv6_ext_header(next_hdr)).then_some((next_hdr, offset, first_fragment))
 }
 
-/// In a first fragment the UDP length covers the whole datagram and may exceed the bytes this
-/// fragment carries; the transport length is then limited to those bytes.
 fn parse_l4(
     packet_data: &[u8],
     l4_start: usize,
@@ -439,7 +428,6 @@ mod tests {
         assert!(parse_packet(&frame).is_none());
     }
 
-    /// IPv6 frame whose payload is `ext` followed by `l4`; `first` is the IPv6 next header.
     fn ipv6_frame(first: u8, ext: &[u8], l4: &[u8]) -> Vec<u8> {
         let mut frame = ipv6_udp_frame(0, 0, ETHER_HEADER_END + IPV6_HEADER_LEN);
         let ip_start = ETHER_HEADER_END;

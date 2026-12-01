@@ -1,9 +1,3 @@
-/// Collapses a set of CIDR prefixes into the smallest set of prefixes covering exactly the same
-/// addresses: overlapping, contained and adjacent prefixes are merged into ranges, and each range
-/// is split back into the fewest aligned CIDR blocks.
-///
-/// Prefixes are `(network, prefix_len)` in host byte order for an address family `bits` wide
-/// (32 or 128). Host bits below the prefix length are ignored. The result is sorted by address.
 pub fn aggregate(prefixes: impl IntoIterator<Item = (u128, u32)>, bits: u32) -> Vec<(u128, u32)> {
     let ranges = prefixes
         .into_iter()
@@ -12,7 +6,6 @@ pub fn aggregate(prefixes: impl IntoIterator<Item = (u128, u32)>, bits: u32) -> 
     aggregate_ranges(ranges, bits)
 }
 
-/// Same as [`aggregate`] for inclusive address ranges `(first, last)`.
 pub fn aggregate_ranges(mut ranges: Vec<(u128, u128)>, bits: u32) -> Vec<(u128, u32)> {
     ranges.sort_unstable();
 
@@ -31,7 +24,6 @@ pub fn aggregate_ranges(mut ranges: Vec<(u128, u128)>, bits: u32) -> Vec<(u128, 
     out
 }
 
-/// Inclusive address range covered by a prefix, ignoring host bits of `network`.
 pub fn prefix_range(network: u128, prefix_len: u32, bits: u32) -> (u128, u128) {
     let host = host_mask(bits - prefix_len.min(bits));
     let start = network & !host & host_mask(bits);

@@ -54,7 +54,6 @@ jobs:
         with:
           components: clippy
 
-      # Pinned in {ingress,egress}-ebpf/rust-toolchain.toml; bpf-linker must embed the same LLVM major.
       - name: Install Rust nightly toolchain (for eBPF)
         uses: dtolnay/rust-toolchain@master
         with:

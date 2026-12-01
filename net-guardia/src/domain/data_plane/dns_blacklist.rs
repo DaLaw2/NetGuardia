@@ -4,7 +4,6 @@ use net_guardia_abi::model::dns_suffix::{DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsL
 
 use crate::domain::data_plane::error::EbpfError;
 
-/// A blacklisted domain in the trie key form the XDP programs look query names up with.
 pub struct DnsBlacklistKey {
     pub prefix_len: u32,
     pub suffix: DnsSuffix,
@@ -14,9 +13,6 @@ pub fn canonical_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_lowercase()
 }
 
-/// Validates `domain` as a hostname and encodes it through the same [`DnsSuffix::encode`] the XDP
-/// programs use for query names, so an entry matches exactly the queries for it and its
-/// subdomains.
 pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
     let domain = canonical_domain(domain);
     let mut wire = DnsWireName::zeroed();
@@ -29,7 +25,6 @@ pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
         if !is_valid_domain_label(bytes) {
             Err(EbpfError::InvalidDnsDomain(format!("invalid label '{label}'")))?;
         }
-        // An entry must fit its key whole; only query names may be cut.
         if wire_len + 1 + bytes.len() >= DNS_SUFFIX_LEN {
             return Err(EbpfError::DnsDomainTooLong(domain));
         }
@@ -44,12 +39,10 @@ pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
     let prefix_len = suffix
         .encode(&mut labels, &mut wire)
         .ok_or_else(|| EbpfError::InvalidDnsDomain(format!("'{domain}' cannot be encoded")))?;
-    // Bytes past the prefix are ignored by lookups; zero them so equal domains give equal keys.
     suffix.data[(prefix_len / 8) as usize..].fill(0);
     Ok(DnsBlacklistKey { prefix_len, suffix })
 }
 
-/// The domain a trie key was built from, or `None` if the key is not a well-formed entry.
 pub fn domain_from_key(prefix_len: u32, suffix: &DnsSuffix) -> Option<String> {
     let len = (prefix_len / 8) as usize;
     let data = suffix.data.get(..len)?;
@@ -105,7 +98,6 @@ mod tests {
         frame
     }
 
-    /// Runs `frame` through the parser and encoder the XDP programs use.
     fn kernel_query_key(frame: &[u8]) -> Option<(u32, DnsSuffix)> {
         let mut pkt = unsafe { std::mem::zeroed::<ParsedPacket>() };
         let start = frame.as_ptr() as usize;

@@ -13,8 +13,6 @@ pub struct ParsedPacket {
     pub protocol: u8,
     pub tcp_flags: u8,
     pub _pad: u8,
-    /// Offset of the TCP/UDP payload from the start of the frame; 0 when the L4 header
-    /// could not be parsed.
     pub payload_offset: u16,
     pub _pad2: [u8; 6],
 }

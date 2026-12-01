@@ -24,9 +24,6 @@ struct DnsTries {
     egress: DnsTrie,
 }
 
-/// The DNS blacklist enforced by the XDP programs of both NICs. Each program owns a trie, and
-/// every change is written to both so a query is filtered the same way whichever NIC it enters.
-/// The mutex only serialises control-plane edits (map writes need `&mut`); packets never take it.
 pub struct DnsBlacklist {
     tries: Mutex<Option<DnsTries>>,
 }
@@ -77,7 +74,6 @@ impl DnsFilterPort for DnsBlacklist {
             .insert(&key, &LISTED, 0)
             .map_err(EbpfError::MapOperationError)?;
         if let Err(err) = tries.egress.insert(&key, &LISTED, 0) {
-            // Undo the ingress half so both NICs keep enforcing the same list.
             if let Err(rollback_err) = remove_entry(&mut tries.ingress, &key) {
                 log!(DataPlaneLog::DnsRollbackFailed(
                     domain.to_string(),
@@ -106,7 +102,6 @@ fn take_trie(ebpf: &mut Ebpf) -> Result<DnsTrie, Error> {
     Ok(trie)
 }
 
-/// Removes the exact entry; removing a domain that is not listed is not an error.
 fn remove_entry(trie: &mut DnsTrie, key: &Key<DnsSuffix>) -> Result<(), MapError> {
     match trie.remove(key) {
         Err(MapError::SyscallError(SyscallError { io_error, .. })) if io_error.kind() == ErrorKind::NotFound => Ok(()),

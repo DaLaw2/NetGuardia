@@ -1,4 +1,3 @@
 [toolchain]
-# Pinned: build-std and bpf-linker are tied to this nightly's LLVM (23); bump together.
 channel = "nightly-2026-11-25"
 components = ["rust-src"]

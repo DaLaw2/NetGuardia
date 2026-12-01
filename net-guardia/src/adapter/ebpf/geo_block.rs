@@ -20,7 +20,6 @@ use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
 
-/// Per-country prefixes in host byte order, already aggregated within each country.
 struct GeoIndex {
     v4: StdHashMap<String, Vec<(u128, u32)>>,
     v6: StdHashMap<String, Vec<(u128, u32)>>,
@@ -39,7 +38,6 @@ struct GeoCountry<'a> {
 
 type CountryRanges = StdHashMap<String, Vec<(u128, u128)>>;
 
-/// The entries of one LPM trie, keyed by `(data, prefix_len)` exactly as stored in the map.
 trait PrefixTable<K> {
     fn entries(&self) -> Result<HashSet<(K, u32)>, Error>;
     fn insert(&mut self, entry: (K, u32)) -> Result<(), Error>;
@@ -191,8 +189,6 @@ impl GeoBlock {
     }
 }
 
-/// Collects the networks of one address family under `cidr` per country. Iterating `::/0` also
-/// yields the IPv4 subtree as IPv4 networks; those are skipped because the IPv4 pass covers them.
 fn collect_country_ranges(reader: &Reader<Vec<u8>>, cidr: &str, bits: u32) -> Result<CountryRanges, Error> {
     let mut ranges = CountryRanges::new();
     let Ok(iter) = reader.within(parse_geoip_network(cidr)?, Default::default()) else {
@@ -219,9 +215,6 @@ fn collect_country_ranges(reader: &Reader<Vec<u8>>, cidr: &str, bits: u32) -> Re
     Ok(ranges)
 }
 
-/// Appends `range` to the country's ranges, extending the last one when they touch. The GeoIP
-/// tree is walked in address order, so this keeps the index close to its aggregated size while
-/// it is built instead of holding every raw network.
 fn push_range(ranges: &mut CountryRanges, code: &str, range: (u128, u128)) {
     let entry = ranges.entry(code.to_uppercase()).or_default();
     match entry.last_mut() {
@@ -246,10 +239,6 @@ fn union_prefixes(
     aggregate(selected, bits)
 }
 
-/// Replaces the contents of both tries with the desired entries. The capacity of both families is
-/// checked before either map is touched; stale entries are removed before new ones are inserted so
-/// a changed country set never needs more room than its final size. On failure both maps are put
-/// back to their previous contents.
 fn replace_geo_prefixes<V4, V6>(
     v4: &mut impl PrefixTable<V4>,
     v6: &mut impl PrefixTable<V6>,

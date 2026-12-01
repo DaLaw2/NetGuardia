@@ -8,7 +8,6 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DEV_SCRIPT="$ROOT_DIR/deploy/scripts/dev.sh"
-# Hardware-queue count of the NetGuardia-facing veth pairs; >1 exercises per-queue XSK binding.
 VETH_QUEUES="${VETH_QUEUES:-2}"
 NG_API="http://10.10.3.10:8080"
 ADMIN_USER="admin"
@@ -19,8 +18,6 @@ RUN_LOG="${RUN_LOG:-/tmp/netguardia-ebpf-e2e.log}"
 START_TIMEOUT_SECS="${START_TIMEOUT_SECS:-240}"
 POLL_INTERVAL_SECS=2
 COUNTER_TIMEOUT_SECS="${COUNTER_TIMEOUT_SECS:-10}"
-# First run-log line written after the graceful shutdown started; earlier lines may hold the
-# termination of the setup-mode process that restarts into the full system.
 SHUTDOWN_LOG_START=1
 
 SUDO_PASSWORD=""
@@ -166,8 +163,6 @@ counter_unchanged() {
     [[ "$after" =~ ^[0-9]+$ ]] && (( after == before ))
 }
 
-# Drop counters are fed asynchronously from the drop-event ring buffer, so poll instead of
-# sleeping a fixed time before reading them.
 wait_counter_increased() {
     local field="$1"
     local before="$2"
@@ -313,8 +308,6 @@ shutdown_log() {
     tail -n "+${SHUTDOWN_LOG_START}" "$RUN_LOG" 2>/dev/null
 }
 
-# XDP links are fd-backed, so they also vanish when the process dies without terminating; the
-# log line shows whether `System::terminate` ran.
 assert_clean_shutdown() {
     local pids
     pids="$(find_net_guardia_pids || true)"
@@ -341,7 +334,6 @@ cleanup() {
 
 trap cleanup EXIT
 
-# Sum of XDP redirects counted on veth RX queues 1..N-1 of an interface in the netguardia netns.
 redirects_beyond_queue0() {
     local ifname="$1"
     local total
@@ -349,7 +341,6 @@ redirects_beyond_queue0() {
     (( total > 0 ))
 }
 
-# Many short TCP connections spread over the veth queues; every one must complete.
 concurrent_flows_forwarded() {
     external_exec "fails=0; for i in \$(seq 1 40); do curl -fsS --max-time 5 -o /dev/null http://10.10.2.2/ || fails=\$((fails + 1)); done; [ \$fails -eq 0 ]"
 }

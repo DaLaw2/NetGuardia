@@ -3,50 +3,32 @@ use core::ptr;
 #[cfg(feature = "user")]
 use aya::Pod;
 
-/// Longest wire-format name RFC 1035 allows, root terminator included.
 pub const DNS_MAX_NAME_LEN: usize = 255;
 pub const DNS_MAX_LABEL_LEN: usize = 63;
-/// Label slots for the longest legal name: 127 one-byte labels and the terminator.
 pub const DNS_MAX_LABELS: usize = 128;
-/// Bytes of a name kept in its blacklist trie key.
 pub const DNS_SUFFIX_LEN: usize = 128;
-/// Key buffer size: room for a whole label written at any offset below [`DNS_SUFFIX_LEN`].
 pub const DNS_SUFFIX_CAPACITY: usize = DNS_SUFFIX_LEN + DNS_MAX_LABEL_LEN + 1;
-/// Name buffer size: a power of two above the last byte a label copy can touch.
 pub const DNS_WIRE_CAPACITY: usize = 512;
 
 const LABEL_SLOT_MASK: usize = DNS_MAX_LABELS - 1;
 const SUFFIX_OFFSET_MASK: usize = DNS_SUFFIX_LEN - 1;
 const WIRE_OFFSET_MASK: usize = DNS_WIRE_CAPACITY - 1;
-/// Name bytes lower-cased before encoding: every byte a name of [`DNS_MAX_NAME_LEN`] can use.
 const LOWERCASE_SPAN: usize = DNS_MAX_NAME_LEN + 1;
 const BYTE_ONES: u64 = 0x0101_0101_0101_0101;
 const BYTE_HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 
-/// A DNS name in blacklist trie key form: its labels in reverse order (top-level label first),
-/// each still prefixed by its length, lower-cased and cut after [`DNS_SUFFIX_LEN`] bytes. Bytes
-/// past the key's prefix length are not part of the key and may hold anything.
-///
-/// A blacklisted `evil.example.com` is then a byte prefix of the key of every name at or below it
-/// (`a.evil.example.com`) and of no other name, since the length bytes pin every label boundary
-/// (`xevil.example.com` differs at the length byte). One longest-prefix-match lookup therefore
-/// answers "is this name or one of its parents blacklisted". Cutting a long query name only drops
-/// its leftmost bytes; a blacklisted name is always shorter than the key and still fits whole.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DnsSuffix {
     pub data: [u8; DNS_SUFFIX_CAPACITY],
 }
 
-/// An uncompressed wire-format name copied out of a packet (or built from a domain); only the
-/// first `len` bytes are part of it.
 #[repr(C)]
 pub struct DnsWireName {
     pub data: [u8; DNS_WIRE_CAPACITY],
     pub len: u32,
 }
 
-/// Scratch space for [`DnsSuffix::encode`]: the offset of every label of the name being encoded.
 #[repr(C)]
 pub struct DnsLabelOffsets {
     pub data: [u8; DNS_MAX_LABELS],
@@ -60,21 +42,6 @@ impl DnsSuffix {
         }
     }
 
-    /// Encodes `name` and returns the key's prefix length in bits. Returns `None` for the root
-    /// name, a compression pointer or reserved label type, a name longer than
-    /// [`DNS_MAX_NAME_LEN`], or a name not terminated within `name.len` bytes.
-    ///
-    /// The XDP programs and userspace both encode through this function, so blacklist entries
-    /// and query names cannot disagree. It is shaped for the eBPF verifier, which walks bounded
-    /// loops path by path and can only merge paths whose tracked values agree:
-    /// - every index is masked;
-    /// - no branch depends on name bytes except loop exits: the name is lower-cased eight bytes
-    ///   at a time with arithmetic ([`ascii_lowercase_word`]), and each label is copied as a
-    ///   fixed [`DNS_MAX_LABEL_LEN`]` + 1` bytes; the excess past the label is overwritten by the
-    ///   next label or lies past the prefix length;
-    /// - the name length and label count are read back from map memory ([`recall`]), so the paths
-    ///   that end the copy or the label walk at different points merge instead of each walking
-    ///   the rest of the function.
     #[inline(always)]
     pub fn encode(&mut self, labels: &mut DnsLabelOffsets, name: &mut DnsWireName) -> Option<u32> {
         for chunk in name.data[..LOWERCASE_SPAN].as_chunks_mut::<8>().0 {
@@ -144,11 +111,6 @@ impl DnsLabelOffsets {
     }
 }
 
-/// Lower-cases the ASCII letters among the eight bytes of `word` without branching, which a
-/// per-byte `to_ascii_lowercase` would compile to. Per byte: the low seven bits plus an offset
-/// set the byte's high bit exactly when they are at least `A` (respectively above `Z`); neither
-/// sum can carry into the next byte. A byte is upper case when it is ASCII (high bit clear), at
-/// least `A` and not above `Z`; its high bit shifted down two places is the 0x20 case bit.
 #[inline(always)]
 fn ascii_lowercase_word(word: u64) -> u64 {
     let low_bits = word & !BYTE_HIGH_BITS;
@@ -158,12 +120,8 @@ fn ascii_lowercase_word(word: u64) -> u64 {
     word | (upper >> 2)
 }
 
-/// Reads `slot` from memory. In the XDP programs `slot` lives in a map value, whose contents the
-/// verifier does not track, so the value read is just "some u32" on every path; the volatile
-/// read keeps the compiler from reusing a value it still holds in a register.
 #[inline(always)]
 fn recall(slot: &u32) -> u32 {
-    // SAFETY: `slot` is a valid, aligned reference.
     unsafe { ptr::read_volatile(slot) }
 }
 
@@ -191,7 +149,6 @@ mod tests {
     fn encode_wire(wire: &[u8]) -> Option<(DnsSuffix, u32)> {
         let mut name = DnsWireName::zeroed();
         name.data[..wire.len()].copy_from_slice(wire);
-        // Bytes past the name must not leak into the key.
         name.data[wire.len()..].fill(0xaa);
         name.len = wire.len() as u32;
         let mut suffix = DnsSuffix::zeroed();
@@ -204,7 +161,6 @@ mod tests {
         encode_wire(&wire(name)).expect("encodable name")
     }
 
-    /// Longest-prefix-match semantics of the kernel trie for one stored entry.
     fn trie_matches(entry: &(DnsSuffix, u32), query: &(DnsSuffix, u32)) -> bool {
         let len = (entry.1 / 8) as usize;
         entry.1 <= query.1 && entry.0.data[..len] == query.0.data[..len]

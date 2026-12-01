@@ -81,8 +81,6 @@ impl EbpfServices {
         }
     }
 
-    /// Starts one drop-event consumer per XDP program, then the AF_XDP queues. Drops happen in
-    /// XDP whether or not AF_XDP comes up, so the consumers start first.
     pub async fn run(self: Arc<Self>, packet_sink: Arc<dyn PacketSink>) -> Result<(), Error> {
         let ring_bufs: Vec<_> = self.drop_ring_bufs.lock().drain(..).collect();
         for ring_buf in ring_bufs {

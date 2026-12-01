@@ -25,9 +25,7 @@ RUN dnf install -y epel-release && \
     openssl-devel \
     && dnf clean all
 
-# Keep in sync with {ingress,egress}-ebpf/rust-toolchain.toml.
 ARG EBPF_NIGHTLY=nightly-2026-11-25
-# bpf-linker must embed the same LLVM major as EBPF_NIGHTLY; the release binary is static.
 ARG BPF_LINKER_VERSION=0.13.0
 ARG BPF_LINKER_SHA256=0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410
 

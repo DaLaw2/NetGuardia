@@ -64,8 +64,6 @@ fn emit_drop_event(pkt: &ParsedPacket, reason: u8) {
     }
 }
 
-/// Returns `true` when the frame must be dropped because its header chain hides the L4 header
-/// from every port and payload check. Parsed frames continue down the stage chain.
 #[inline(always)]
 unsafe fn packet_intake(ctx: &XdpContext) -> bool {
     let Some(ptr) = PARSED_PACKET.get_ptr_mut(0) else {
@@ -83,8 +81,6 @@ unsafe fn packet_intake(ctx: &XdpContext) -> bool {
             return true;
         }
         None => {
-            // Unparsed frames go straight to `transmission`, which must not see the previous
-            // frame's L4 fields.
             unsafe {
                 (*ptr).protocol = 0;
                 (*ptr).payload_offset = 0;
@@ -216,14 +212,11 @@ unsafe fn try_protocol_filter(ctx: &XdpContext) -> Result<u32, ()> {
     }
 }
 
-/// Every frame that is not dropped ends here, including whitelisted ones, so the DNS blacklist
-/// applies to all traffic handed to AF_XDP regardless of the configured stages.
 #[xdp]
 pub fn transmission(ctx: XdpContext) -> u32 {
     if is_blacklisted_dns_query(&ctx) {
         return xdp_action::XDP_DROP;
     }
-    // An XSK socket only accepts frames from the hardware queue it is bound to.
     let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match INGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
