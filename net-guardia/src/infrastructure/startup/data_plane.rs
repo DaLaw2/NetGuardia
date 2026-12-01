@@ -73,10 +73,7 @@ fn try_build_ebpf(
 
     let config = app_config.load();
     let pipeline = configure_ingress_pipeline(&mut ingress, &config.pipeline.ingress)?;
-    let num_queues = config.ebpf.combined_queue_count;
     drop(config);
-    write_num_queues(&mut ingress, num_queues)?;
-    write_num_queues(&mut egress, num_queues)?;
 
     let services = EbpfServices::new(app_config.clone(), &mut ingress, &mut egress, dns_query_filter)?;
 
@@ -166,13 +163,6 @@ fn load_program(
     program.load().map_err(EbpfError::AttachProgramFailed)?;
     let fd = program.fd().map_err(EbpfError::ProgramFdFailed)?;
     program_array.set(slot, fd, 0).map_err(EbpfError::MapOperationError)?;
-    Ok(())
-}
-
-fn write_num_queues(ebpf: &mut Ebpf, num_queues: u32) -> Result<(), Error> {
-    let map = ebpf.map_mut("NUM_QUEUES").ok_or(EbpfError::MapNotFound)?;
-    let mut arr = Array::<_, u32>::try_from(map).map_err(EbpfError::MapOperationError)?;
-    arr.set(0, &num_queues, 0).map_err(EbpfError::MapOperationError)?;
     Ok(())
 }
 

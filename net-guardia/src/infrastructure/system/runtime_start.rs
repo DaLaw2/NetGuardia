@@ -37,7 +37,6 @@ use crate::infrastructure::http_server::{self, HttpServerParams};
 use crate::infrastructure::staging_cleanup;
 use crate::infrastructure::startup::{self, SystemRuntime};
 use crate::infrastructure::system::{ShutdownHandle, ShutdownMode, System};
-use crate::interface::data_plane::packet_sink::PacketSinkFactory;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 use crate::interface::reporting::stats::StatsRepo;
 use crate::interface::system::audit::AuditRepo;
@@ -55,15 +54,8 @@ pub async fn start_data_plane(system: &mut System) -> Result<(), Error> {
         attach_ebpf(runtime)?;
     }
 
-    let sink_factory: Arc<dyn PacketSinkFactory> = runtime.detection.inference_runtime.ml_engine.clone();
-    if runtime
-        .data_plane
-        .ebpf_services
-        .clone()
-        .run(sink_factory)
-        .await
-        .is_err()
-    {
+    let packet_sink = runtime.detection.inference_runtime.ml_engine.packet_sink();
+    if runtime.data_plane.ebpf_services.clone().run(packet_sink).await.is_err() {
         log!(SystemLog::EbpfBringupFailed);
         runtime.foundation.ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
     }

@@ -77,15 +77,9 @@ impl FlowStatistics {
     }
 
     fn collect_flows(&self, limit: Option<usize>) -> Vec<FlowStatsEntry> {
-        let mut entries = Vec::new();
-        for tracker in self.engine.trackers() {
-            entries.extend(tracker.get_flow_stats(|flow| FlowStatsEntry::from(flow)));
-            if let Some(limit) = limit
-                && entries.len() >= limit
-            {
-                entries.truncate(limit);
-                break;
-            }
+        let mut entries = self.engine.tracker().get_flow_stats(|flow| FlowStatsEntry::from(flow));
+        if let Some(limit) = limit {
+            entries.truncate(limit);
         }
         entries
     }
@@ -100,16 +94,13 @@ impl FlowStatistics {
         let cutoff = sub
             .window_secs
             .map(|window_secs| flow_window_cutoff_us(now_us, window_secs));
-        let mut flows = Vec::new();
-        for tracker in self.engine.trackers() {
-            flows.extend(tracker.get_filtered_flow_stats(
-                |flow| {
-                    direction.is_none_or(|dir| flow.direction == dir)
-                        && cutoff.is_none_or(|cutoff| flow.last_time_us >= cutoff)
-                },
-                |flow| FlowStatsEntry::from(flow),
-            ));
-        }
+        let mut flows = self.engine.tracker().get_filtered_flow_stats(
+            |flow| {
+                direction.is_none_or(|dir| flow.direction == dir)
+                    && cutoff.is_none_or(|cutoff| flow.last_time_us >= cutoff)
+            },
+            |flow| FlowStatsEntry::from(flow),
+        );
 
         let limit = self.limits.result_limit(sub.top_n);
         if flows.len() > limit {
@@ -200,16 +191,7 @@ impl FlowStatistics {
     }
 
     pub fn get_summary(&self) -> StatsSummary {
-        let mut total_flows = 0usize;
-        let mut total_bytes = 0u64;
-        let mut total_packets = 0usize;
-
-        for tracker in self.engine.trackers() {
-            let (flows, bytes, packets) = tracker.summary_stats();
-            total_flows += flows;
-            total_bytes += bytes;
-            total_packets += packets;
-        }
+        let (total_flows, total_bytes, total_packets) = self.engine.tracker().summary_stats();
 
         StatsSummary {
             total_flows,

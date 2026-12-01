@@ -13,12 +13,11 @@ use super::runner::Inference;
 use crate::core::inference::aggregator::AttackAggregator;
 use crate::core::inference::flow_tracker::FlowTracker;
 use crate::domain::common::config::constants::KNOWN_C2_PORTS;
-use crate::domain::data_plane::user_packet::UserPacket;
 use crate::domain::detection::flow_features::FlowFeatures;
 use crate::domain::detection::flow_tracker::{FlowLimits, FlowSnapshot};
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::ml_detection::{FlowKey, InferenceStats};
-use crate::interface::data_plane::packet_sink::{PacketSink, PacketSinkFactory};
+use crate::interface::data_plane::packet_sink::PacketSink;
 use crate::interface::detection::flow_trace_sink::FlowTraceSink;
 
 const ICMP_PROTOCOL: u8 = 1;
@@ -39,7 +38,7 @@ pub struct EngineConfig {
 }
 
 pub struct Engine {
-    trackers: Vec<Arc<FlowTracker>>,
+    tracker: Arc<FlowTracker>,
     inference_pipeline: Arc<Inference>,
     aggregator: AttackAggregator,
     drift_detector: DriftDetectorHandle,
@@ -60,7 +59,6 @@ impl Engine {
         engine_config: EngineConfig,
         flow_limits: FlowLimits,
         flow_trace_sink: Option<Arc<dyn FlowTraceSink>>,
-        num_threads: u32,
     ) -> Self {
         let interval_secs = engine_config.inference_interval_secs.max(1);
         let ticks_per_window = engine_config.aggregator_window_secs / interval_secs;
@@ -68,13 +66,10 @@ impl Engine {
             (ticks_per_window / engine_config.confirmation_window_fraction.max(1)).max(1) as usize;
         let aggregator = AttackAggregator::new(engine_config.aggregator_window_secs, engine_config.max_flows);
 
-        let max_flows_per_thread = engine_config.max_flows / (num_threads as usize).max(1);
-        let trackers: Vec<Arc<FlowTracker>> = (0..num_threads)
-            .map(|_| Arc::new(FlowTracker::new(max_flows_per_thread, flow_limits)))
-            .collect();
+        let tracker = Arc::new(FlowTracker::new(engine_config.max_flows, flow_limits));
 
         Self {
-            trackers,
+            tracker,
             inference_pipeline,
             aggregator,
             drift_detector,
@@ -88,12 +83,14 @@ impl Engine {
         }
     }
 
-    pub fn tracker(&self, queue_id: u32) -> &Arc<FlowTracker> {
-        &self.trackers[queue_id as usize % self.trackers.len()]
+    /// The single flow table shared by every XSK queue. Both directions of a flow may arrive on
+    /// different hardware queues of different NICs, so per-queue tables would split them.
+    pub fn tracker(&self) -> &Arc<FlowTracker> {
+        &self.tracker
     }
 
-    pub fn trackers(&self) -> &[Arc<FlowTracker>] {
-        &self.trackers
+    pub fn packet_sink(&self) -> Arc<dyn PacketSink> {
+        self.tracker.clone()
     }
 
     pub fn inference_interval_secs(&self) -> u64 {
@@ -149,36 +146,25 @@ impl Engine {
     }
 
     fn run_inference_tick(&self) {
-        let mut all_flows = Vec::new();
-        let mut total_count = 0;
         let now_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_micros() as u64)
             .unwrap_or(0);
 
-        for tracker in &self.trackers {
-            tracker.cleanup_stale_flows(now_us);
-        }
+        self.tracker.cleanup_stale_flows(now_us);
 
-        for tracker in &self.trackers {
-            total_count += tracker.flow_count();
-            all_flows.extend(
-                tracker
-                    .get_uninferred_flows(self.batch_size)
-                    .into_iter()
-                    .filter(|flow| {
-                        flow.packet_count
-                            >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
-                    }),
-            );
-        }
+        let total_count = self.tracker.flow_count();
+        let all_flows: Vec<_> = self
+            .tracker
+            .get_uninferred_flows(self.batch_size)
+            .into_iter()
+            .filter(|flow| {
+                flow.packet_count
+                    >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
+            })
+            .collect();
 
-        log!(MLLog::FlowStats(
-            total_count,
-            all_flows.len(),
-            self.min_packets,
-            format!("{} trackers", self.trackers.len())
-        ));
+        log!(MLLog::FlowStats(total_count, all_flows.len(), self.min_packets));
 
         if all_flows.is_empty() {
             return;
@@ -275,23 +261,6 @@ impl Engine {
         }
 
         self.aggregator.cleanup();
-    }
-}
-
-struct QueueTrackerSink {
-    tracker: Arc<FlowTracker>,
-}
-
-impl PacketSink for QueueTrackerSink {
-    fn process_packet(&self, packet: UserPacket, is_ingress: bool) {
-        self.tracker.process_packet(packet, is_ingress);
-    }
-}
-
-impl PacketSinkFactory for Engine {
-    fn sink_for_queue(&self, queue_id: u32) -> Option<Arc<dyn PacketSink>> {
-        let tracker = self.tracker(queue_id).clone();
-        Some(Arc::new(QueueTrackerSink { tracker }))
     }
 }
 

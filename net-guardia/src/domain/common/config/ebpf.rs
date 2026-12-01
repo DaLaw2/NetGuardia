@@ -12,8 +12,6 @@ pub struct EbpfConfig {
     pub egress_ifname: String,
     #[setting(section = "network", key = "refresh_interval", default = "5")]
     pub refresh_interval: u64,
-    #[setting(section = "xdp", key = "combined_queue_count", default = "1")]
-    pub combined_queue_count: u32,
     #[setting(section = "xdp", key = "channel_size", default = "4096")]
     pub channel_size: usize,
     #[setting(section = "xdp", key = "fill_queue_size", default = "4096")]
@@ -52,7 +50,6 @@ impl EbpfConfig {
     pub fn validate(&self) -> Result<(), Error> {
         require_config_field(self.refresh_interval > 0, "ebpf.refresh_interval")?;
         require_config_field(self.refresh_interval <= 3600, "ebpf.refresh_interval")?;
-        require_config_field(self.combined_queue_count > 0, "ebpf.combined_queue_count")?;
         require_config_field(self.channel_size > 0, "ebpf.channel_size")?;
         require_config_field(self.packet_buffer_size > 0, "ebpf.packet_buffer_size")?;
         require_config_field(self.buffer_pool_capacity > 0, "ebpf.buffer_pool_capacity")?;

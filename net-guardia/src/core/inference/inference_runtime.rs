@@ -158,7 +158,6 @@ impl InferenceRuntime {
             engine_config,
             flow_limits,
             traffic_logger,
-            config.ebpf.combined_queue_count,
         ));
 
         let fusion_metrics = Arc::new(FusionMetrics::new());
