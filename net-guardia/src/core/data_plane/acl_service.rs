@@ -116,11 +116,15 @@ impl AclService {
                 list_type,
                 &address.ip().to_string(),
                 address.port(),
-                should_preserve_active_soar_blocks(direction, list_type),
             )
             .await
         {
-            if let Err(rollback_err) = self.access_control.remove_ipv4_list(direction, list_type, address) {
+            let held = self
+                .soar_holds(direction, list_type, &address.ip().to_string(), address.port())
+                .await;
+            if !matches!(held, Ok(true))
+                && let Err(rollback_err) = self.access_control.remove_ipv4_list(direction, list_type, address)
+            {
                 log!(EbpfError::RollbackFailed(rollback_err));
             }
             return Err(e);
@@ -143,11 +147,15 @@ impl AclService {
                 list_type,
                 &address.ip().to_string(),
                 address.port(),
-                should_preserve_active_soar_blocks(direction, list_type),
             )
             .await
         {
-            if let Err(rollback_err) = self.access_control.remove_ipv6_list(direction, list_type, address) {
+            let held = self
+                .soar_holds(direction, list_type, &address.ip().to_string(), address.port())
+                .await;
+            if !matches!(held, Ok(true))
+                && let Err(rollback_err) = self.access_control.remove_ipv6_list(direction, list_type, address)
+            {
                 log!(EbpfError::RollbackFailed(rollback_err));
             }
             return Err(e);
@@ -161,6 +169,16 @@ impl AclService {
         list_type: ListType,
         address: SocketAddrV4,
     ) -> Result<(), Error> {
+        let ip_address = address.ip().to_string();
+        if self
+            .soar_holds(direction, list_type, &ip_address, address.port())
+            .await?
+        {
+            return self
+                .acl_repo
+                .delete_acl_rule(IpVersion::V4, direction, list_type, &ip_address, address.port())
+                .await;
+        }
         self.access_control.remove_ipv4_list(direction, list_type, address)?;
         if let Err(e) = self
             .acl_repo
@@ -187,6 +205,16 @@ impl AclService {
         list_type: ListType,
         address: SocketAddrV6,
     ) -> Result<(), Error> {
+        let ip_address = address.ip().to_string();
+        if self
+            .soar_holds(direction, list_type, &ip_address, address.port())
+            .await?
+        {
+            return self
+                .acl_repo
+                .delete_acl_rule(IpVersion::V6, direction, list_type, &ip_address, address.port())
+                .await;
+        }
         self.access_control.remove_ipv6_list(direction, list_type, address)?;
         if let Err(e) = self
             .acl_repo
@@ -205,6 +233,19 @@ impl AclService {
             return Err(e);
         }
         Ok(())
+    }
+
+    async fn soar_holds(
+        &self,
+        direction: FlowDirection,
+        list_type: ListType,
+        ip_address: &str,
+        port: u16,
+    ) -> Result<bool, Error> {
+        if direction != FlowDirection::Source || list_type != ListType::Black || port != 0 {
+            return Ok(false);
+        }
+        self.acl_repo.has_active_soar_block(ip_address).await
     }
 
     pub async fn block_geo_countries(&self, codes: &[String]) -> Result<u64, Error> {
@@ -250,10 +291,6 @@ fn current_geo_set(geo_block: &dyn GeoBlockPort) -> HashSet<String> {
         .into_iter()
         .map(|code| code.trim().to_uppercase())
         .collect()
-}
-
-fn should_preserve_active_soar_blocks(direction: FlowDirection, list_type: ListType) -> bool {
-    direction == FlowDirection::Source && list_type == ListType::Black
 }
 
 fn normalize_geo_codes(codes: &[String]) -> Result<Vec<String>, Error> {

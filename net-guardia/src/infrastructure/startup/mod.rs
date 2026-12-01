@@ -17,6 +17,7 @@ use crate::core::common::setup_service::SetupService;
 use crate::core::common::statistics::FlowStatistics;
 use crate::core::data_plane::acl_service::AclService;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
+use crate::core::data_plane::http_filter_service::HttpFilterService;
 use crate::core::data_plane::rate_limit_service::RateLimitService;
 use crate::core::identity::auth_service::AuthService;
 use crate::core::identity::group_service::GroupService;
@@ -128,6 +129,7 @@ pub struct ResponseRuntime {
     pub acl_service: Arc<AclService>,
     pub config_service: Arc<ConfigService>,
     pub dns_filter_service: Arc<DnsFilterService>,
+    pub http_filter_service: Arc<HttpFilterService>,
     pub notification_service: Arc<NotificationService>,
     pub playbook_service: Arc<PlaybookService>,
     pub rate_limit_service: Arc<RateLimitService>,

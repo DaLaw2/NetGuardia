@@ -1,4 +1,7 @@
+use std::net::SocketAddr;
+
 use async_trait::async_trait;
+use net_guardia_abi::model::http_method::HttpMethod;
 
 use crate::common::error::Error;
 
@@ -20,4 +23,11 @@ pub trait GeoEnforcementPort: Send + Sync {
     async fn load_geo_countries(&self) -> Result<Vec<String>, Error>;
     async fn insert_geo_countries(&self, codes: &[String]) -> Result<(), Error>;
     async fn delete_geo_countries(&self, codes: &[String]) -> Result<(), Error>;
+}
+
+#[async_trait]
+pub trait HttpFilterEnforcementPort: Send + Sync {
+    async fn load_http_filter_rules(&self) -> Result<Vec<(SocketAddr, Vec<HttpMethod>)>, Error>;
+    async fn save_http_filter_rule(&self, address: SocketAddr, methods: &[HttpMethod]) -> Result<(), Error>;
+    async fn delete_http_filter_rule(&self, address: SocketAddr) -> Result<(), Error>;
 }

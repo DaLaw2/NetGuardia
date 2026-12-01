@@ -28,7 +28,6 @@ use crate::infrastructure::logger::Logger;
 use crate::infrastructure::startup::SystemRuntime;
 use crate::infrastructure::system::ShutdownHandle;
 use crate::interface::data_plane::drop_stats::DropStatsPort;
-use crate::interface::data_plane::protocol_filter::HttpFilterPort;
 use crate::interface::identity::api_key::ApiKeyRepo;
 use crate::interface::identity::api_key_hasher::ApiKeyHasher;
 use crate::interface::identity::auth_repo::LoginAttemptRepo;
@@ -184,7 +183,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
     let log_buffer = params.log_buffer;
 
     let access_control = runtime.data_plane.ebpf_services.access_control.clone();
-    let http_filter: Arc<dyn HttpFilterPort> = runtime.data_plane.ebpf_services.protocol_filter.clone();
+    let http_filter_service = runtime.response.http_filter_service.clone();
     let geo_block = runtime.data_plane.ebpf_services.geo_block.clone();
     let rate_limit = runtime.data_plane.ebpf_services.rate_limit.clone();
     let drop_monitor = runtime.data_plane.ebpf_services.drop_monitor.clone();
@@ -243,7 +242,7 @@ pub fn bind(params: HttpServerParams<'_>) -> Result<Server, Error> {
             .app_data(web::Data::from(database.clone() as Arc<dyn AuditRepo>))
             .app_data(web::Data::from(api_key_hasher.clone()))
             .app_data(web::Data::from(access_control.clone()))
-            .app_data(web::Data::from(http_filter.clone()))
+            .app_data(web::Data::from(http_filter_service.clone()))
             .app_data(web::Data::from(geo_block.clone()))
             .app_data(web::Data::from(rate_limit.clone()))
             .app_data(web::Data::from(drop_monitor.clone()))

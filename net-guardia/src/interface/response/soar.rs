@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 
 use crate::common::error::Error;
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::interface::data_plane::acl::AclRepo;
 use crate::interface::response::playbook_data::{
     ActionInput, ActiveBlockView, CreateConditionInput, CreatePlaybookInput, ExecutionView, PendingUnblock,
@@ -48,19 +47,8 @@ pub trait SoarBlockRepo: Send + Sync {
     async fn increment_pending_unblock_retry(&self, id: i64) -> Result<(), Error>;
     async fn mark_pending_unblock_exhausted(&self, id: i64, last_error: &str) -> Result<(), Error>;
     async fn delete_pending_unblock(&self, id: i64) -> Result<(), Error>;
-    async fn commit_soar_block_to_db(
-        &self,
-        source_ip: &str,
-        ip_version: IpVersion,
-        playbook_id: i64,
-        expires_at: &str,
-    ) -> Result<i64, Error>;
-    async fn commit_soar_unblock_to_db(
-        &self,
-        soar_block_id: i64,
-        ip_version: IpVersion,
-        source_ip: &str,
-    ) -> Result<(), Error>;
+    async fn commit_soar_block_to_db(&self, source_ip: &str, playbook_id: i64, expires_at: &str) -> Result<i64, Error>;
+    async fn is_source_ip_held(&self, source_ip: &str) -> Result<bool, Error>;
 }
 
 pub trait SoarControlRepo: PlaybookRepo + SoarBlockRepo + AclRepo + Send + Sync {}

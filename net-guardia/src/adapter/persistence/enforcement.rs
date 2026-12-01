@@ -1,4 +1,7 @@
+use std::net::SocketAddr;
+
 use async_trait::async_trait;
+use net_guardia_abi::model::http_method::{HttpMethod, HttpMethodBitmap};
 use rusqlite::Error as RusqliteError;
 use rusqlite::params;
 use rusqlite::types::Type;
@@ -8,6 +11,7 @@ use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
 use crate::interface::data_plane::enforcement::GeoEnforcementPort;
+use crate::interface::data_plane::enforcement::HttpFilterEnforcementPort;
 use crate::interface::data_plane::enforcement::RateLimitWritePort;
 
 impl Database {
@@ -82,6 +86,55 @@ impl Database {
             .conn_and_then(move |conn| {
                 let mut stmt = conn.prepare("SELECT domain FROM dns_blacklist")?;
                 let rows = stmt.query_map([], |row| row.get(0))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+    }
+
+    pub async fn save_http_filter_rule(&self, address: SocketAddr, methods: &[HttpMethod]) -> Result<(), Error> {
+        let address = address.to_string();
+        let methods = HttpMethod::convert_to_bitmap(methods.to_vec());
+        self.pool
+            .conn_and_then(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO http_filter_rules (address, methods) VALUES (?1, ?2)",
+                    params![address, methods],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn delete_http_filter_rule(&self, address: SocketAddr) -> Result<(), Error> {
+        let address = address.to_string();
+        self.pool
+            .conn_and_then(move |conn| {
+                conn.execute("DELETE FROM http_filter_rules WHERE address = ?1", params![address])?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn load_http_filter_rules(&self) -> Result<Vec<(SocketAddr, Vec<HttpMethod>)>, Error> {
+        self.pool
+            .conn_and_then(move |conn| {
+                let mut stmt = conn.prepare("SELECT address, methods FROM http_filter_rules")?;
+                let rows = stmt.query_map([], |row| {
+                    let raw_address = row.get::<_, String>(0)?;
+                    let address = raw_address.parse::<SocketAddr>().map_err(|_| {
+                        RusqliteError::FromSqlConversionFailure(
+                            0,
+                            Type::Text,
+                            Box::new(DatabaseError::PersistedValueInvalid(
+                                "http_filter_rules",
+                                "address",
+                                raw_address.clone(),
+                            )),
+                        )
+                    })?;
+                    let methods = HttpMethod::convert_from_bitmap(row.get::<_, HttpMethodBitmap>(1)?);
+                    Ok((address, methods))
+                })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
             })
             .await
@@ -174,6 +227,21 @@ impl DnsEnforcementPort for Database {
 
     async fn delete_dns_domains(&self, domains: &[String]) -> Result<(), Error> {
         self.delete_dns_domains(domains).await
+    }
+}
+
+#[async_trait]
+impl HttpFilterEnforcementPort for Database {
+    async fn load_http_filter_rules(&self) -> Result<Vec<(SocketAddr, Vec<HttpMethod>)>, Error> {
+        self.load_http_filter_rules().await
+    }
+
+    async fn save_http_filter_rule(&self, address: SocketAddr, methods: &[HttpMethod]) -> Result<(), Error> {
+        self.save_http_filter_rule(address, methods).await
+    }
+
+    async fn delete_http_filter_rule(&self, address: SocketAddr) -> Result<(), Error> {
+        self.delete_http_filter_rule(address).await
     }
 }
 

@@ -15,6 +15,7 @@ const RATE_KEYS: [&str; 4] = ["packet_rate", "syn_rate", "udp_rate", "dns_rate"]
 
 struct ActiveAdjustment {
     original: [u64; 4],
+    applied: [u64; 4],
     expires: Instant,
 }
 
@@ -94,6 +95,7 @@ impl RateLimitOwnerRunner {
                             ));
                             state = Some(ActiveAdjustment {
                                 original: original.orig,
+                                applied: original.new_snapshot,
                                 expires,
                             });
                             Ok(format!(
@@ -123,9 +125,13 @@ impl RateLimitOwnerRunner {
                 RateLimitCmd::RestoreIfExpired { reply } => {
                     let result = match &state {
                         Some(adj) if Instant::now() >= adj.expires => {
-                            let original = adj.original;
+                            let (original, applied) = (adj.original, adj.applied);
                             let rl_c = self.rate_limit.clone();
-                            let join = task::spawn_blocking(move || restore(rl_c.as_ref(), &original)).await;
+                            let join = task::spawn_blocking(move || {
+                                let baseline = restore_baseline(rl_c.as_ref(), &original, &applied)?;
+                                restore(rl_c.as_ref(), &baseline)
+                            })
+                            .await;
                             match join {
                                 Ok(Ok(())) => {
                                     state = None;
@@ -183,13 +189,28 @@ struct AdjustResult {
     new_snapshot: [u64; 4],
 }
 
-fn first_adjust(rate_limit: &dyn RateLimitPort, factor: f64) -> Result<AdjustResult, Error> {
-    let orig = [
+fn read_rates(rate_limit: &dyn RateLimitPort) -> Result<[u64; 4], Error> {
+    Ok([
         rate_limit.get_packet_rate()?,
         rate_limit.get_syn_rate()?,
         rate_limit.get_udp_rate()?,
         rate_limit.get_dns_rate()?,
-    ];
+    ])
+}
+
+fn restore_baseline(
+    rate_limit: &dyn RateLimitPort,
+    original: &[u64; 4],
+    applied: &[u64; 4],
+) -> Result<[u64; 4], Error> {
+    let live = read_rates(rate_limit)?;
+    Ok(array::from_fn(|i| {
+        if live[i] == applied[i] { original[i] } else { live[i] }
+    }))
+}
+
+fn first_adjust(rate_limit: &dyn RateLimitPort, factor: f64) -> Result<AdjustResult, Error> {
+    let orig = read_rates(rate_limit)?;
 
     let new: [u64; 4] = array::from_fn(|i| ((orig[i] as f64 * factor) as u64).max(1));
 
@@ -409,6 +430,26 @@ mod tests {
 
         owner.restore_if_expired().await.expect("restore");
         assert_eq!(rate_limit.snapshot(), [100, 80, 60, 40]);
+
+        drop(owner);
+        runner_task.await.expect("runner exits after channel close");
+    }
+
+    #[tokio::test]
+    async fn owner_restore_keeps_operator_update_made_during_adjustment() {
+        let rate_limit = Arc::new(FakeRateLimit::new([100, 80, 60, 40]));
+        let (owner, runner) = RateLimitOwnerHandle::new(rate_limit.clone(), 4);
+        let runner_task = tokio::spawn(runner.run());
+
+        owner
+            .adjust(0.5, 0, "10.0.0.8".to_string(), "brute_force".to_string())
+            .await
+            .expect("adjust");
+        rate_limit.set_syn_rate(500).expect("operator update");
+        rate_limit.set_dns_rate(300).expect("operator update");
+
+        owner.restore_if_expired().await.expect("restore");
+        assert_eq!(rate_limit.snapshot(), [100, 500, 60, 300]);
 
         drop(owner);
         runner_task.await.expect("runner exits after channel close");

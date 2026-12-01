@@ -163,6 +163,10 @@ impl Database {
             CREATE TABLE IF NOT EXISTS dns_blacklist (
                 domain TEXT PRIMARY KEY
             );
+            CREATE TABLE IF NOT EXISTS http_filter_rules (
+                address TEXT PRIMARY KEY,
+                methods INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS geo_blocked_countries (
                 country_code TEXT PRIMARY KEY
             );
@@ -234,9 +238,7 @@ impl Database {
                 playbook_id INTEGER NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 expires_at TEXT NOT NULL,
-                unblocked_at TEXT,
-                created_acl_rule INTEGER NOT NULL DEFAULT 1,
-                preserve_acl_on_unblock INTEGER NOT NULL DEFAULT 0
+                unblocked_at TEXT
             );
             CREATE TABLE IF NOT EXISTS soar_executions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -432,16 +434,9 @@ mod tests {
         );
 
         let acl: &dyn AclRepo = &db;
-        acl.insert_acl_rule(
-            IpVersion::V4,
-            FlowDirection::Source,
-            ListType::Black,
-            "10.0.0.1",
-            443,
-            false,
-        )
-        .await
-        .unwrap();
+        acl.insert_acl_rule(IpVersion::V4, FlowDirection::Source, ListType::Black, "10.0.0.1", 443)
+            .await
+            .unwrap();
         let rules = db.list_acl_rules().await.unwrap();
         assert_eq!(rules.len(), 1);
 

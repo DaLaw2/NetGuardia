@@ -7,9 +7,9 @@ use serde::Deserialize;
 use crate::adapter::http::helpers::{bad_request, internal_error};
 use crate::common::error::Error;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
+use crate::core::data_plane::http_filter_service::HttpFilterService;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_version::IpVersion;
-use crate::interface::data_plane::protocol_filter::HttpFilterPort;
 
 pub fn initialize() -> Scope {
     web::scope("/filter").service(http_scope()).service(dns_scope())
@@ -95,7 +95,7 @@ fn http_scope() -> Scope {
         .route("/{version}", web::delete().to(remove_http_service))
 }
 
-async fn get_http_service(path: web::Path<String>, service: web::Data<dyn HttpFilterPort>) -> impl Responder {
+async fn get_http_service(path: web::Path<String>, service: web::Data<HttpFilterService>) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
@@ -105,25 +105,25 @@ async fn get_http_service(path: web::Path<String>, service: web::Data<dyn HttpFi
 async fn add_http_service(
     path: web::Path<String>,
     payload: web::Json<(SocketAddr, Vec<HttpMethod>)>,
-    service: web::Data<dyn HttpFilterPort>,
+    service: web::Data<HttpFilterService>,
 ) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
     let (addr, methods) = payload.into_inner();
-    protocol_filter_result(service.add_http_service(version, addr, methods))
+    protocol_filter_result(service.add_http_service(version, addr, methods).await)
 }
 
 async fn remove_http_service(
     path: web::Path<String>,
     payload: web::Json<(SocketAddr, Vec<HttpMethod>)>,
-    service: web::Data<dyn HttpFilterPort>,
+    service: web::Data<HttpFilterService>,
 ) -> impl Responder {
     let Some(version) = parse_ip_version(&path) else {
         return bad_request("invalid IP version");
     };
     let (addr, methods) = payload.into_inner();
-    protocol_filter_result(service.remove_http_service(version, addr, methods))
+    protocol_filter_result(service.remove_http_service(version, addr, methods).await)
 }
 
 #[cfg(test)]

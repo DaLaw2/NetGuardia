@@ -15,6 +15,12 @@ loggable! {
         #[error("Restored {count} rate limit settings from database")]
         RateLimitsRestored { count: usize } => tracing::Level::INFO,
 
+        #[error("Restored {count} HTTP filter rules from database")]
+        HttpFilterRulesRestored { count: usize } => tracing::Level::INFO,
+
+        #[error("Failed to restore HTTP filter rule '{address}': {error}")]
+        HttpFilterRestoreFailed { address: String, error: String } => tracing::Level::WARN,
+
         #[error("Restored {count} ACL rules from database")]
         AclRulesRestored { count: usize } => tracing::Level::INFO,
 

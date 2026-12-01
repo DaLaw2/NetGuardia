@@ -9,7 +9,6 @@ use crate::core::common::config_loader::{load_app_config, seed_config_defaults};
 use crate::domain::common::config::notification::SmtpConfig;
 use crate::domain::common::event::{DetectionSource, ThreatDetectedEvent};
 use crate::domain::data_plane::error::EbpfError;
-use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::detection::attack_type::CanonicalAttackType;
 use crate::domain::response::condition::{ConditionType, PlaybookCondition};
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
@@ -196,9 +195,7 @@ async fn recover_active_blocks_uses_port() {
     let expires = (Utc::now() + ChronoDuration::hours(1))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
-    db.commit_soar_block_to_db("192.168.1.100", IpVersion::V4, 1, &expires)
-        .await
-        .ok();
+    db.commit_soar_block_to_db("192.168.1.100", 1, &expires).await.ok();
 
     let cache = Arc::new(AtomicU8::new(2));
     seed_config_defaults(&*db).await.expect("seed config defaults");
@@ -235,9 +232,7 @@ async fn recover_logs_warning_on_failure() {
     let expires = (Utc::now() + ChronoDuration::hours(1))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
-    db.commit_soar_block_to_db("10.0.0.1", IpVersion::V4, 1, &expires)
-        .await
-        .ok();
+    db.commit_soar_block_to_db("10.0.0.1", 1, &expires).await.ok();
 
     let cache = Arc::new(AtomicU8::new(2));
     seed_config_defaults(&*db).await.expect("seed config defaults");
