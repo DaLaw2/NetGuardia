@@ -80,12 +80,7 @@ unsafe fn packet_intake(ctx: &XdpContext) -> bool {
             emit_drop_event(unsafe { &*ptr }, DROP_REASON_HEADER_CHAIN);
             return true;
         }
-        None => {
-            unsafe {
-                (*ptr).protocol = 0;
-                (*ptr).payload_offset = 0;
-            }
-        }
+        None => {}
     }
     false
 }
@@ -213,28 +208,25 @@ unsafe fn try_protocol_filter(ctx: &XdpContext) -> Result<u32, ()> {
 }
 
 #[xdp]
-pub fn transmission(ctx: XdpContext) -> u32 {
-    if is_blacklisted_dns_query(&ctx) {
-        return xdp_action::XDP_DROP;
+pub fn dns_filter(ctx: XdpContext) -> u32 {
+    if let Some(ptr) = PARSED_PACKET.get_ptr(0) {
+        let pkt = unsafe { &*ptr };
+        if dns_filter::is_blacklisted_query(ctx.data(), ctx.data_end(), pkt) {
+            emit_drop_event(pkt, DROP_REASON_DNS_BLACKLIST);
+            return xdp_action::XDP_DROP;
+        }
     }
+    chain_next(&ctx, STAGE_DNS);
+    xdp_action::XDP_PASS
+}
+
+#[xdp]
+pub fn transmission(ctx: XdpContext) -> u32 {
     let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match INGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
         Err(_) => xdp_action::XDP_PASS,
     }
-}
-
-#[inline(always)]
-fn is_blacklisted_dns_query(ctx: &XdpContext) -> bool {
-    let Some(ptr) = PARSED_PACKET.get_ptr(0) else {
-        return false;
-    };
-    let pkt = unsafe { &*ptr };
-    if dns_filter::is_blacklisted_query(ctx.data(), ctx.data_end(), pkt) {
-        emit_drop_event(pkt, DROP_REASON_DNS_BLACKLIST);
-        return true;
-    }
-    false
 }
 
 #[cfg(all(not(test), any(target_arch = "bpf", target_os = "none")))]

@@ -113,6 +113,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
             "access_control" => ("access_control", STAGE_ACCESS_CONTROL),
             "rate_limit" => ("rate_limit", STAGE_RATE_LIMIT),
             "service" => ("protocol_filter", STAGE_SERVICE),
+            "dns" => ("dns_filter", STAGE_DNS),
             _ => Err(EbpfError::ProgramNotFound)?,
         };
         let slot = (i + 1) as u32;
