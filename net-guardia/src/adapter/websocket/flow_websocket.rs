@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use macros::log;
 use tokio::time::interval;
 
+use crate::adapter::websocket::ws_bridge::{WsGrant, revoked_close_reason};
 use crate::common::error::codec::CodecError;
 use crate::core::common::statistics::FlowStatistics;
 use crate::domain::data_plane::flow_stats::FlowSubscription;
@@ -36,16 +37,22 @@ pub async fn flow_stats_ws(
     req: HttpRequest,
     body: web::Payload,
     stats: web::Data<FlowStatistics>,
+    grant: WsGrant,
 ) -> Result<HttpResponse, actix_web::Error> {
     let (response, mut session, mut msg_stream) = actix_ws::handle(&req, body)?;
 
     spawn(async move {
         let mut subscription = default_subscription();
         let mut ticker = interval(Duration::from_secs(subscription.interval_secs.unwrap_or(5)));
+        let mut close_reason = None;
 
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
+                    if !grant.is_active() {
+                        close_reason = Some(revoked_close_reason());
+                        break;
+                    }
                     if let Some(json) = push_payload(&stats, &subscription)
                         && session.text(json).await.is_err() {
                             break;
@@ -81,6 +88,7 @@ pub async fn flow_stats_ws(
                 }
             }
         }
+        let _ = session.close(close_reason).await;
     });
 
     Ok(response)

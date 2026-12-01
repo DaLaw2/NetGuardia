@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::adapter::http::helpers::{bad_request, conflict, forbidden, internal_error, json_error, not_found};
 use crate::adapter::http::middleware::extractor::AuthClaims;
 use crate::adapter::http::session::SessionCookieService;
+use crate::common::error::Error;
 use crate::core::identity::auth_service::AuthService;
 use crate::core::identity::group_service::GroupService;
 use crate::core::identity::session_service::SessionService;
@@ -90,19 +91,12 @@ fn append_session_removal_cookies(response: &mut HttpResponseBuilder, cookie_ser
     }
 }
 
-async fn invalidate_group_member_sessions(group_svc: &GroupService, session_service: &SessionService, group_id: i64) {
-    if let Ok(Some(group)) = group_svc.get_group(group_id).await {
-        for user_id in group.members {
-            session_service.remove_sessions_for_user(user_id);
-        }
-    }
-}
-
-async fn group_member_ids(group_svc: &GroupService, group_id: i64) -> Vec<i64> {
-    match group_svc.get_group(group_id).await {
-        Ok(Some(group)) => group.members,
-        _ => Vec::new(),
-    }
+async fn group_member_ids(group_svc: &GroupService, group_id: i64) -> Result<Vec<i64>, Error> {
+    Ok(group_svc
+        .get_group(group_id)
+        .await?
+        .map(|group| group.members)
+        .unwrap_or_default())
 }
 
 pub fn initialize() -> Scope {
@@ -378,6 +372,10 @@ async fn update_group(
 ) -> impl Responder {
     let group_id = path.into_inner();
     let req = body.into_inner();
+    let member_ids = match group_member_ids(&group_svc, group_id).await {
+        Ok(member_ids) => member_ids,
+        Err(e) => return internal_error(e),
+    };
 
     match group_svc
         .update_group(
@@ -389,7 +387,9 @@ async fn update_group(
         .await
     {
         Ok(group) => {
-            invalidate_group_member_sessions(&group_svc, &session_service, group_id).await;
+            for user_id in member_ids {
+                session_service.remove_sessions_for_user(user_id);
+            }
             HttpResponse::Ok().json(group)
         }
         Err(e) => group_error(e),
@@ -403,7 +403,10 @@ async fn delete_group(
     session_service: web::Data<SessionService>,
 ) -> impl Responder {
     let group_id = path.into_inner();
-    let member_ids = group_member_ids(&group_svc, group_id).await;
+    let member_ids = match group_member_ids(&group_svc, group_id).await {
+        Ok(member_ids) => member_ids,
+        Err(e) => return internal_error(e),
+    };
 
     match group_svc.delete_group(group_id).await {
         Ok(true) => {

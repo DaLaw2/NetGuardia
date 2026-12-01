@@ -14,14 +14,11 @@ pub struct PipelineConfig {
         api = false
     )]
     pub ingress: Vec<String>,
-    #[setting(key = "pipeline_egress", default = "", api = false)]
-    pub egress: Vec<String>,
 }
 
 impl PipelineConfig {
     pub fn validate(&self) -> Result<(), Error> {
-        validate_stage_list(&self.ingress)?;
-        validate_stage_list(&self.egress)
+        validate_stage_list(&self.ingress)
     }
 }
 

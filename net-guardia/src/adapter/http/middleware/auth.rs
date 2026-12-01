@@ -10,10 +10,11 @@ use actix_web::{Error as ActixError, HttpMessage, HttpResponse, web};
 use macros::log;
 
 use crate::adapter::http::helpers::json_error;
+use crate::adapter::http::middleware::routed_path;
 use crate::adapter::http::session::SessionCookieService;
 use crate::core::identity::session_service::SessionService;
 use crate::domain::common::config::constants::{
-    PERMISSION_ACCESS_CONTROL_WRITE, PERMISSION_API_KEYS_ADMIN, PERMISSION_USERS_ADMIN,
+    PERMISSION_ACCESS_CONTROL_WRITE, PERMISSION_API_KEYS_ADMIN, PERMISSION_SYSTEM_ADMIN, PERMISSION_USERS_ADMIN,
 };
 use crate::domain::identity::error::AuthError;
 use crate::interface::identity::api_key::ApiKeyRepo;
@@ -94,7 +95,7 @@ fn required_permission(path: &str, method: &Method) -> Option<String> {
     {
         "system"
     } else {
-        return None;
+        return Some(PERMISSION_SYSTEM_ADMIN.to_string());
     };
 
     let action = match *method {
@@ -129,7 +130,7 @@ where
         let service = Rc::clone(&self.service);
 
         Box::pin(async move {
-            let path = req.path().to_string();
+            let path = routed_path(&req);
 
             if is_auth_exempt_request(&path, req.method()) {
                 let res = service.call(req).await?.map_into_left_body();
@@ -160,10 +161,8 @@ where
                     }
                 };
 
-                let rate_key = format!(
-                    "apikey:{}",
-                    req.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
-                );
+                let key_hash = api_key_hasher.hash_api_key(api_key);
+                let rate_key = format!("apikey:{key_hash}");
                 match login_attempt_repo.get_remaining_lock_secs(&rate_key).await {
                     Ok(Some(remaining)) => {
                         let resp = HttpResponse::TooManyRequests().json(serde_json::json!({
@@ -186,7 +185,6 @@ where
                     }
                 }
 
-                let key_hash = api_key_hasher.hash_api_key(api_key);
                 match api_key_port.validate_api_key(&key_hash).await {
                     Ok(Some(key_claims)) => {
                         if let Err(e) = login_attempt_repo.clear_login_failures(&rate_key).await {
@@ -234,14 +232,13 @@ where
                 }
             };
 
-            if let Some(required) = required_permission(&path, req.method())
-                && !claims.permissions.contains(&required)
-            {
+            let forbidden = required_permission(&path, req.method())
+                .is_some_and(|required| !claims.permissions.contains(&required));
+            req.extensions_mut().insert(claims);
+            if forbidden {
                 let resp = json_error(StatusCode::FORBIDDEN, "Insufficient permissions");
                 return Ok(req.into_response(resp).map_into_right_body());
             }
-
-            req.extensions_mut().insert(claims);
 
             let res = service.call(req).await?.map_into_left_body();
             Ok(res)
@@ -253,7 +250,7 @@ where
 mod tests {
     use actix_web::http::Method;
 
-    use super::{is_auth_exempt_request, required_permission};
+    use super::{is_auth_exempt_request, required_permission, routed_path};
 
     #[test]
     fn api_key_collection_requires_admin_permission() {
@@ -318,6 +315,23 @@ mod tests {
         assert_eq!(
             required_permission("/api/report/generate", &Method::POST),
             Some("system:write".to_string())
+        );
+    }
+
+    #[test]
+    fn permission_check_sees_the_decoded_path() {
+        let req = actix_web::test::TestRequest::with_uri("/api/%61cl/rules").to_srv_request();
+        assert_eq!(
+            required_permission(&routed_path(&req), &Method::POST),
+            Some("access_control:write".to_string())
+        );
+    }
+
+    #[test]
+    fn unmapped_api_paths_require_system_admin() {
+        assert_eq!(
+            required_permission("/api/not-yet-mapped", &Method::GET),
+            Some("system:admin".to_string())
         );
     }
 

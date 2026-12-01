@@ -79,6 +79,13 @@ impl SessionService {
         Some(entry.claims.clone())
     }
 
+    pub fn session_grants(&self, session_id: &str, permission: &str) -> bool {
+        let now = now_secs();
+        self.sessions.get(session_id).is_some_and(|entry| {
+            !self.record_expired(&entry, now) && entry.claims.permissions.iter().any(|p| p == permission)
+        })
+    }
+
     pub fn csrf_token_status(&self, session_id: &str, csrf_token: &str) -> CsrfTokenStatus {
         let now = now_secs();
         let Some(entry) = self.sessions.get(session_id) else {

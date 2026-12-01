@@ -9,6 +9,7 @@ use actix_web::http::StatusCode;
 use actix_web::{Error as ActixError, HttpResponse, web};
 
 use crate::adapter::http::helpers::json_error;
+use crate::adapter::http::middleware::routed_path;
 use crate::infrastructure::http_runtime::SetupCompleteFlag;
 
 pub struct SetupGuard;
@@ -52,7 +53,7 @@ where
         let service = Rc::clone(&self.service);
 
         Box::pin(async move {
-            let path = req.path().to_string();
+            let path = routed_path(&req);
             let setup_complete = req
                 .app_data::<web::Data<SetupCompleteFlag>>()
                 .map(|flag| flag.is_complete())

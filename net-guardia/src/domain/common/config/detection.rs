@@ -37,7 +37,7 @@ pub struct BeaconingConfig {
     pub alert_cooldown_secs: u64,
 }
 
-#[config_settings(section = "flow_stats")]
+#[config_settings(section = "detection")]
 #[derive(Debug, Clone)]
 pub struct FlowStatsConfig {
     #[setting(key = "flow_stats_max_snapshot_entries", default = "10000")]

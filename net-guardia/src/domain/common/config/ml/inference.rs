@@ -10,7 +10,7 @@ pub struct InferenceConfig {
     pub max_concurrent_flows: usize,
     #[setting(section = "inference", key = "min_packets_for_inference", default = "5")]
     pub min_packets_for_inference: usize,
-    #[setting(section = "ml", key = "ml_min_packets_floor", default = "5")]
+    #[setting(section = "inference", key = "ml_min_packets_floor", default = "5")]
     pub min_packets_floor: usize,
     #[setting(section = "inference", key = "inference_interval_secs", default = "5")]
     pub inference_interval_secs: u64,

@@ -8,6 +8,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::ws_bridge;
+use super::ws_bridge::WsGrant;
 use crate::common::error::codec::CodecError;
 use crate::domain::common::event::ThreatDetectedEvent;
 
@@ -15,10 +16,17 @@ pub async fn websocket_fusion(
     req: HttpRequest,
     body: web::Payload,
     threat_tx: web::Data<broadcast::Sender<ThreatDetectedEvent>>,
+    grant: WsGrant,
 ) -> Result<HttpResponse> {
     let (response, session, msg_stream) = handle(&req, body)?;
     let rx = threat_tx.subscribe();
-    spawn(ws_bridge::broadcast_loop(session, msg_stream, rx, envelope_with_ts));
+    spawn(ws_bridge::broadcast_loop(
+        session,
+        msg_stream,
+        rx,
+        grant,
+        envelope_with_ts,
+    ));
     Ok(response)
 }
 
