@@ -24,15 +24,13 @@ use crate::interface::detection::model_runtime::RuntimeTensor;
 
 pub struct Inference {
     state: ArcSwap<ModelSourceState>,
-    pub config: Arc<MLInferenceConfig>,
     qps_recent: AtomicU32,
 }
 
 impl Inference {
-    pub fn new(initial_state: ModelSourceState, config: Arc<MLInferenceConfig>) -> Self {
+    pub fn new(initial_state: ModelSourceState) -> Self {
         Self {
             state: ArcSwap::from_pointee(initial_state),
-            config,
             qps_recent: AtomicU32::new(0),
         }
     }
@@ -58,6 +56,13 @@ impl Inference {
         self.state.load().is_active()
     }
 
+    pub fn active_config(&self) -> Option<Arc<MLInferenceConfig>> {
+        match self.state.load().as_ref() {
+            ModelSourceState::Active { config, .. } => Some(config.clone()),
+            ModelSourceState::Dormant | ModelSourceState::Error { .. } => None,
+        }
+    }
+
     pub fn confirmations_for_attack_type(&self, attack_type: CanonicalAttackType) -> Option<usize> {
         match self.state.load().as_ref() {
             ModelSourceState::Active { adapter, .. } => adapter.confirmations_for(attack_type),
@@ -76,14 +81,14 @@ impl Inference {
 
     pub fn infer_batch(&self, flows: &[FlowSnapshot]) -> Vec<DetectionResult> {
         let guard = self.state.load();
-        let adapter = match guard.as_ref() {
-            ModelSourceState::Active { adapter, .. } => adapter,
+        let (adapter, config) = match guard.as_ref() {
+            ModelSourceState::Active { adapter, config, .. } => (adapter, config.as_ref()),
             ModelSourceState::Dormant | ModelSourceState::Error { .. } => {
                 return Vec::new();
             }
         };
 
-        match panic::catch_unwind(AssertUnwindSafe(|| self.infer_batch_inner(adapter, flows))) {
+        match panic::catch_unwind(AssertUnwindSafe(|| self.infer_pipeline(adapter, config, flows))) {
             Ok(results) => results,
             Err(_) => {
                 log!(MLLog::InferenceFailed(
@@ -95,27 +100,19 @@ impl Inference {
         }
     }
 
-    fn infer_batch_inner(&self, adapter: &MLModelAdapter, flows: &[FlowSnapshot]) -> Vec<DetectionResult> {
-        match adapter {
-            MLModelAdapter::Pipeline {
-                stages,
-                outputs,
-                detection_rules,
-                labels,
-                normal_label,
-            } => self.infer_pipeline(stages, outputs, detection_rules, labels, normal_label, flows),
-        }
-    }
-
     fn infer_pipeline(
         &self,
-        stages: &[PipelineStageAdapter],
-        outputs: &[PipelineOutputSpec],
-        detection_rules: &[DetectionRuleSpec],
-        labels: &BTreeMap<String, LabelSpec>,
-        normal_label: &str,
+        adapter: &MLModelAdapter,
+        config: &MLInferenceConfig,
         flows: &[FlowSnapshot],
     ) -> Vec<DetectionResult> {
+        let MLModelAdapter::Pipeline {
+            stages,
+            outputs,
+            detection_rules,
+            labels,
+            normal_label,
+        } = adapter;
         let n = flows.len();
         let mut scalar_outputs: HashMap<String, Vec<f32>> = HashMap::new();
         let mut matrix_outputs: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
@@ -123,7 +120,7 @@ impl Inference {
         let mut min_confidences: HashMap<String, f32> = HashMap::new();
 
         for stage in stages {
-            let rows = match self.pipeline_stage_rows(stage, flows, &scalar_outputs) {
+            let rows = match self.pipeline_stage_rows(config, stage, flows, &scalar_outputs) {
                 Ok(rows) => rows,
                 Err(err) => {
                     log!(MLLog::InferenceFailed(stage.id.clone(), err.to_string()));
@@ -186,6 +183,7 @@ impl Inference {
 
     fn pipeline_stage_rows(
         &self,
+        config: &MLInferenceConfig,
         stage: &PipelineStageAdapter,
         flows: &[FlowSnapshot],
         scalar_outputs: &HashMap<String, Vec<f32>>,
@@ -196,7 +194,9 @@ impl Inference {
             for input in &stage.inputs {
                 match input.source {
                     StageInputSource::Feature => {
-                        row.push(self.preprocess_pipeline_feature(flow, &input.name, &stage.preprocessing)? as f32);
+                        row.push(
+                            self.preprocess_pipeline_feature(config, flow, &input.name, &stage.preprocessing)? as f32,
+                        );
                     }
                     StageInputSource::StageOutput => {
                         let Some(source_stage) = input.stage.as_ref() else {
@@ -227,41 +227,38 @@ impl Inference {
 
     fn preprocess_pipeline_feature(
         &self,
+        config: &MLInferenceConfig,
         flow: &FlowSnapshot,
         feature_name: &str,
         steps: &[PreprocessingStep],
     ) -> Result<f64, MLError> {
         let mut value = flow.feature_stats.get(feature_name);
         for step in steps {
-            value = self.apply_preprocessing_step(feature_name, value, step)?;
+            value = self.apply_preprocessing_step(config, feature_name, value, step)?;
         }
         Ok(value)
     }
 
     fn apply_preprocessing_step(
         &self,
+        config: &MLInferenceConfig,
         feature_name: &str,
         value: f64,
         step: &PreprocessingStep,
     ) -> Result<f64, MLError> {
         match step {
             PreprocessingStep::StandardScaler { .. } => {
-                let Some(idx) = self
-                    .config
-                    .ae_feature_names
-                    .iter()
-                    .position(|name| name == feature_name)
-                else {
+                let Some(idx) = config.ae_feature_names.iter().position(|name| name == feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "standard_scaler missing feature '{feature_name}' in sidecar"
                     )));
                 };
-                let Some(mean) = self.config.ae_scaler_mean.get(idx) else {
+                let Some(mean) = config.ae_scaler_mean.get(idx) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "standard_scaler missing mean for feature '{feature_name}'"
                     )));
                 };
-                let Some(std) = self.config.ae_scaler_std.get(idx) else {
+                let Some(std) = config.ae_scaler_std.get(idx) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "standard_scaler missing std for feature '{feature_name}'"
                     )));
@@ -269,7 +266,7 @@ impl Inference {
                 if *std > 0.0 { Ok((value - mean) / std) } else { Ok(0.0) }
             }
             PreprocessingStep::MinMaxScaler { .. } => {
-                let Some(params) = self.config.minmax_params.get(feature_name) else {
+                let Some(params) = config.minmax_params.get(feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "minmax_scaler missing params for feature '{feature_name}'"
                     )));
@@ -282,7 +279,7 @@ impl Inference {
                 }
             }
             PreprocessingStep::RobustScaler { .. } => {
-                let Some(params) = self.config.robust_params.get(feature_name) else {
+                let Some(params) = config.robust_params.get(feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "robust_scaler missing params for feature '{feature_name}'"
                     )));
@@ -304,7 +301,7 @@ impl Inference {
             }
             PreprocessingStep::Clip { min, max } => Ok(value.clamp(f64::from(*min), f64::from(*max))),
             PreprocessingStep::Quantile { .. } => {
-                let Some(params) = self.config.quantile_params.get(feature_name) else {
+                let Some(params) = config.quantile_params.get(feature_name) else {
                     return Err(MLError::ConfigInvalid(format!(
                         "quantile preprocessing missing params for feature '{feature_name}'"
                     )));
@@ -334,7 +331,6 @@ impl Inference {
                 candidate.as_ref().map(|c| c.attack_type),
                 DetectionScores {
                     confidence: candidate.as_ref().map(|c| c.confidence).unwrap_or(scores.confidence),
-                    alert_threshold: candidate.as_ref().map(|c| c.alert_threshold).unwrap_or(1.0),
                     ae: scores.ae,
                     anomaly: scores.anomaly,
                     c2: scores.c2,
@@ -396,7 +392,6 @@ struct PipelineOutputs<'a> {
 #[derive(Clone, Copy)]
 struct RuleCandidate {
     confidence: f32,
-    alert_threshold: f32,
     attack_type: CanonicalAttackType,
 }
 
@@ -431,7 +426,6 @@ fn detection_scores_from_roles(
 ) -> DetectionScores {
     let mut scores = DetectionScores {
         confidence: 0.0,
-        alert_threshold: 1.0,
         ae: 0.0,
         anomaly: 0.0,
         c2: 0.0,
@@ -487,7 +481,6 @@ fn evaluate_rule(
             attack_type_from_mapping(attack, outputs, labels, normal_label, pipeline_outputs, row_idx).map(
                 |attack_type| RuleCandidate {
                     confidence: value,
-                    alert_threshold: threshold,
                     attack_type,
                 },
             )
@@ -503,7 +496,6 @@ fn evaluate_rule(
             attack_type_from_mapping(attack, outputs, labels, normal_label, pipeline_outputs, row_idx).map(
                 |attack_type| RuleCandidate {
                     confidence,
-                    alert_threshold: min_confidence,
                     attack_type,
                 },
             )
@@ -548,7 +540,6 @@ fn build_flow_key_label(flow: &FlowSnapshot) -> String {
 
 struct DetectionScores {
     confidence: f32,
-    alert_threshold: f32,
     ae: f32,
     anomaly: f32,
     c2: f32,
@@ -571,7 +562,6 @@ fn detection_result(
         is_attack,
         attack_type,
         confidence: scores.confidence,
-        alert_threshold: scores.alert_threshold,
         ae_score: scores.ae,
         anomaly_score: scores.anomaly,
         c2_score: scores.c2,
@@ -667,7 +657,6 @@ mod tests {
 
         assert_eq!(candidate.attack_type, CanonicalAttackType::BotActivity);
         assert!((candidate.confidence - 0.92).abs() < 1e-6);
-        assert!((candidate.alert_threshold - 0.7).abs() < 1e-6);
     }
 
     #[test]
@@ -731,7 +720,7 @@ mod tests {
                 quantiles: vec![0.0, 100.0],
             },
         );
-        let inference = Inference::new(ModelSourceState::Dormant, Arc::new(config));
+        let inference = Inference::new(ModelSourceState::Dormant);
 
         let steps = [
             PreprocessingStep::StandardScaler {
@@ -750,7 +739,7 @@ mod tests {
         ];
 
         let value = steps.iter().try_fold(30.0, |value, step| {
-            inference.apply_preprocessing_step("flow_duration", value, step)
+            inference.apply_preprocessing_step(&config, "flow_duration", value, step)
         });
 
         assert_eq!(value.expect("preprocess"), 100.0);

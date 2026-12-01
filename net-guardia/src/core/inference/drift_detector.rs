@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use macros::log;
@@ -10,12 +11,17 @@ use crate::common::log::audit::AuditLog;
 use crate::domain::common::event::DriftDetectedEvent;
 use crate::domain::detection::drift::{DriftReport, FeatureBaselines};
 use crate::domain::detection::log::MLLog;
+use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 
 const DRIFT_AUDIT_ACTOR: &str = "system";
-const DRIFT_AUDIT_ACTION: &str = "ml_drift_detected";
+const DRIFT_DETECTED_ACTION: &str = "ml_drift_detected";
+const DRIFT_CLEARED_ACTION: &str = "ml_drift_cleared";
 
 enum DriftCmd {
-    Update(Vec<f64>),
+    Update {
+        features: Vec<f64>,
+        config: Arc<MLInferenceConfig>,
+    },
     CheckDrift {
         reply: oneshot::Sender<Option<DriftReport>>,
     },
@@ -28,24 +34,17 @@ pub struct DriftDetectorHandle {
 
 pub struct DriftDetectorRunner {
     rx: mpsc::Receiver<DriftCmd>,
-    baselines: Option<FeatureBaselines>,
     drift_window: Duration,
     max_snapshots: usize,
 }
 
 impl DriftDetectorHandle {
-    pub fn new(
-        baselines: Option<FeatureBaselines>,
-        drift_window: Duration,
-        max_snapshots: usize,
-        channel_capacity: usize,
-    ) -> (Self, DriftDetectorRunner) {
+    pub fn new(drift_window: Duration, max_snapshots: usize, channel_capacity: usize) -> (Self, DriftDetectorRunner) {
         let (tx, rx) = mpsc::channel::<DriftCmd>(channel_capacity);
         (
             Self { tx },
             DriftDetectorRunner {
                 rx,
-                baselines,
                 drift_window,
                 max_snapshots,
             },
@@ -55,10 +54,24 @@ impl DriftDetectorHandle {
 
 impl DriftDetectorRunner {
     pub async fn run(mut self) {
-        let mut detector = DriftDetector::new(self.baselines, self.drift_window, self.max_snapshots);
+        let mut detector = DriftDetector::new(None, self.drift_window, self.max_snapshots);
+        let mut baseline_source: Option<Arc<MLInferenceConfig>> = None;
         while let Some(cmd) = self.rx.recv().await {
             match cmd {
-                DriftCmd::Update(features) => detector.update(features),
+                DriftCmd::Update { features, config } => {
+                    if !baseline_source
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &config))
+                    {
+                        detector = DriftDetector::new(
+                            FeatureBaselines::from_inference_config(&config),
+                            self.drift_window,
+                            self.max_snapshots,
+                        );
+                        baseline_source = Some(config);
+                    }
+                    detector.update(features);
+                }
                 DriftCmd::CheckDrift { reply } => {
                     let _ = reply.send(detector.check_drift());
                 }
@@ -68,8 +81,8 @@ impl DriftDetectorRunner {
 }
 
 impl DriftDetectorHandle {
-    pub fn update(&self, features: Vec<f64>) {
-        if let Err(err) = self.tx.try_send(DriftCmd::Update(features)) {
+    pub fn update(&self, features: Vec<f64>, config: Arc<MLInferenceConfig>) {
+        if let Err(err) = self.tx.try_send(DriftCmd::Update { features, config }) {
             let reason = match err {
                 TrySendError::Full(_) => "channel full",
                 TrySendError::Closed(_) => "channel closed",
@@ -78,7 +91,7 @@ impl DriftDetectorHandle {
         }
     }
 
-    pub async fn check_drift(&self) -> Option<DriftReport> {
+    pub async fn check_drift(&self) -> Option<Option<DriftReport>> {
         let (reply_tx, reply_rx) = oneshot::channel();
         if let Err(err) = self.tx.try_send(DriftCmd::CheckDrift { reply: reply_tx }) {
             let reason = match err {
@@ -88,10 +101,10 @@ impl DriftDetectorHandle {
             log!(MLLog::DriftCheckFailed(reason));
             return None;
         }
-        reply_rx.await.unwrap_or_else(|_| {
-            log!(MLLog::DriftCheckFailed("reply channel closed"));
-            None
-        })
+        reply_rx
+            .await
+            .inspect_err(|_| log!(MLLog::DriftCheckFailed("reply channel closed")))
+            .ok()
     }
 }
 
@@ -186,9 +199,32 @@ impl DriftDetector {
 
 pub async fn run_drift_monitor(drift_detector: DriftDetectorHandle, drift_tx: broadcast::Sender<DriftDetectedEvent>) {
     let mut tick = interval(Duration::from_secs(60));
+    let mut drifting = false;
     loop {
         tick.tick().await;
-        if let Some(report) = drift_detector.check_drift().await {
+        let Some(report) = drift_detector.check_drift().await else {
+            continue;
+        };
+        let Some((event, action)) = drift_transition(&mut drifting, report) else {
+            continue;
+        };
+        if drift_tx.send(event).is_err() {
+            log!(AuditLog::AuditPublishFailed(
+                "no active drift audit receivers",
+                DRIFT_AUDIT_ACTOR,
+                action,
+            ));
+        }
+    }
+}
+
+fn drift_transition(drifting: &mut bool, report: Option<DriftReport>) -> Option<(DriftDetectedEvent, &'static str)> {
+    if report.is_some() == *drifting {
+        return None;
+    }
+    *drifting = report.is_some();
+    Some(match report {
+        Some(report) => {
             log!(MLLog::DriftDetected(
                 report.drifted_features.len(),
                 report.max_deviation
@@ -197,25 +233,47 @@ pub async fn run_drift_monitor(drift_detector: DriftDetectorHandle, drift_tx: br
                 drifted_features: report.drifted_features,
                 max_deviation: report.max_deviation,
             };
-            if drift_tx.send(event).is_err() {
-                log!(AuditLog::AuditPublishFailed(
-                    "no active drift audit receivers",
-                    DRIFT_AUDIT_ACTOR,
-                    DRIFT_AUDIT_ACTION,
-                ));
-            }
+            (event, DRIFT_DETECTED_ACTION)
         }
-    }
+        None => {
+            log!(MLLog::DriftCleared);
+            let event = DriftDetectedEvent {
+                drifted_features: Vec::new(),
+                max_deviation: 0.0,
+            };
+            (event, DRIFT_CLEARED_ACTION)
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::time::timeout;
 
-    use crate::core::inference::drift_detector::{DriftDetector, DriftDetectorHandle};
-    use crate::domain::detection::drift::FeatureBaselines;
+    use crate::core::inference::drift_detector::{
+        DRIFT_CLEARED_ACTION, DRIFT_DETECTED_ACTION, DriftDetector, DriftDetectorHandle, drift_transition,
+    };
+    use crate::domain::detection::drift::{DriftReport, FeatureBaselines};
+    use crate::domain::detection::ml_inference_config::MLInferenceConfig;
+
+    fn sidecar(mean: f64, std: f64) -> Arc<MLInferenceConfig> {
+        Arc::new(MLInferenceConfig {
+            ae_feature_names: vec!["fwd_bytes".to_string()],
+            ae_clip_params: HashMap::new(),
+            ae_scaler_mean: vec![mean],
+            ae_scaler_std: vec![std],
+            ae_post_clip_min: -5.0,
+            ae_post_clip_max: 5.0,
+            classifier_feature_names: vec!["fwd_bytes".to_string()],
+            minmax_params: HashMap::new(),
+            robust_params: HashMap::new(),
+            quantile_params: HashMap::new(),
+        })
+    }
 
     fn make_baselines(n: usize) -> FeatureBaselines {
         FeatureBaselines {
@@ -259,10 +317,68 @@ mod tests {
         assert!(detector.check_drift().is_none());
     }
 
+    #[test]
+    fn raw_features_at_training_mean_do_not_drift() {
+        let baselines = FeatureBaselines {
+            names: vec!["flow_duration".to_string(), "fwd_bytes".to_string()],
+            means: vec![1_775_639.8, 673.4],
+            stds: vec![12_196_313.2, 1_969.9],
+        };
+        let mut detector = DriftDetector::new(Some(baselines), Duration::from_secs(3600), 10_000);
+        detector.update(vec![1_775_639.8, 673.4]);
+        assert!(detector.check_drift().is_none());
+
+        detector.update(vec![1_775_639.8, 673.4 + 10.0 * 1_969.9]);
+        let report = detector.check_drift().expect("shifted raw mean must drift");
+        assert_eq!(report.drifted_features, vec!["fwd_bytes".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn baselines_follow_model_reload() {
+        let (handle, runner) = DriftDetectorHandle::new(Duration::from_secs(3600), 10_000, 16);
+        tokio::spawn(runner.run());
+        let old_model = sidecar(0.0, 1.0);
+        let new_model = sidecar(1_000.0, 10.0);
+
+        handle.update(vec![0.0], old_model);
+        assert!(matches!(handle.check_drift().await, Some(None)));
+
+        handle.update(vec![1_000.0], new_model);
+        assert!(matches!(handle.check_drift().await, Some(None)));
+    }
+
+    #[test]
+    fn persistent_drift_is_reported_only_on_transitions() {
+        let report = || {
+            Some(DriftReport {
+                drifted_features: vec!["fwd_bytes".to_string()],
+                max_deviation: 4.0,
+            })
+        };
+        let mut drifting = false;
+
+        let actions: Vec<_> = [report(), report(), report(), None, None, report()]
+            .into_iter()
+            .map(|report| drift_transition(&mut drifting, report).map(|(_, action)| action))
+            .collect();
+
+        assert_eq!(
+            actions,
+            vec![
+                Some(DRIFT_DETECTED_ACTION),
+                None,
+                None,
+                Some(DRIFT_CLEARED_ACTION),
+                None,
+                Some(DRIFT_DETECTED_ACTION),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn check_drift_does_not_wait_behind_full_update_channel() {
-        let (handle, _runner) = DriftDetectorHandle::new(None, Duration::from_secs(3600), 10, 1);
-        handle.update(vec![1.0]);
+        let (handle, _runner) = DriftDetectorHandle::new(Duration::from_secs(3600), 10, 1);
+        handle.update(vec![1.0], sidecar(0.0, 1.0));
 
         let result = timeout(Duration::from_millis(50), handle.check_drift())
             .await

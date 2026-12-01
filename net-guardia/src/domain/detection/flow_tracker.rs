@@ -160,7 +160,8 @@ impl FlowData {
         }
 
         self.last_packet_time = packet.timestamp_us;
-        self.last_time_us = packet.timestamp_us;
+        self.start_time_us = self.start_time_us.min(packet.timestamp_us);
+        self.last_time_us = self.last_time_us.max(packet.timestamp_us);
 
         if self.is_first_packet {
             self.is_first_packet = false;

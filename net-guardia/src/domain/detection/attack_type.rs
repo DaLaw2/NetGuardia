@@ -119,21 +119,66 @@ fn translate_correlation(label: &str) -> CanonicalAttackType {
     }
 }
 
+const SURICATA_CLASSTYPE_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("attempted information leak", "attempted-recon"),
+    ("information leak", "successful-recon-limited"),
+    ("large scale information leak", "successful-recon-largescale"),
+    ("attempted denial of service", "attempted-dos"),
+    ("denial of service", "successful-dos"),
+    ("attempted user privilege gain", "attempted-user"),
+    ("unsuccessful user privilege gain", "unsuccessful-user"),
+    ("successful user privilege gain", "successful-user"),
+    ("attempted administrator privilege gain", "attempted-admin"),
+    ("successful administrator privilege gain", "successful-admin"),
+    ("executable code was detected", "shellcode-detect"),
+    (
+        "an attempted login using a suspicious username was detected",
+        "suspicious-login",
+    ),
+    ("a network trojan was detected", "trojan-activity"),
+    ("detection of a network scan", "network-scan"),
+    ("detection of a denial of service attack", "denial-of-service"),
+    (
+        "access to a potentially vulnerable web application",
+        "web-application-activity",
+    ),
+    ("web application attack", "web-application-attack"),
+    (
+        "attempt to login by a default username and password",
+        "default-login-attempt",
+    ),
+    ("targeted malicious activity was detected", "targeted-activity"),
+    ("exploit kit activity detected", "exploit-kit"),
+    ("domain observed used for c2 detected", "domain-c2"),
+    ("crypto currency mining activity detected", "coin-mining"),
+    ("malware command and control activity detected", "command-and-control"),
+];
+
+fn suricata_classtype(label: &str) -> &str {
+    SURICATA_CLASSTYPE_DESCRIPTIONS
+        .iter()
+        .find(|(description, _)| *description == label)
+        .map_or(label, |(_, classtype)| classtype)
+}
+
 fn translate_suricata(label: &str) -> CanonicalAttackType {
-    match label {
+    match suricata_classtype(label) {
         "network-scan" => CanonicalAttackType::PortScan,
-        "attempted-recon" | "misc-activity" => CanonicalAttackType::Reconnaissance,
+        "attempted-recon" | "successful-recon-limited" | "successful-recon-largescale" => {
+            CanonicalAttackType::Reconnaissance
+        }
         "attempted-admin" | "successful-admin" | "attempted-user" | "successful-user" | "shellcode-detect"
-        | "attempted-exploit" => CanonicalAttackType::Exploit,
-        "web-application-attack" => CanonicalAttackType::Exploit,
-        "web-application-activity" => CanonicalAttackType::Exploit,
+        | "attempted-exploit" | "exploit-kit" | "targeted-activity" => CanonicalAttackType::Exploit,
+        "web-application-attack" | "web-application-activity" => CanonicalAttackType::Exploit,
         "sql-injection" => CanonicalAttackType::SqlInjection,
         "xss" | "cross-site-scripting" => CanonicalAttackType::Xss,
         "attempted-dos" | "successful-dos" | "denial-of-service" => CanonicalAttackType::DosDdos,
-        "trojan-activity" | "malware-cnc" | "command-and-control" => CanonicalAttackType::C2Beacon,
-        "suspicious-login" | "unsuccessful-user" | "brute-force" => CanonicalAttackType::BruteForce,
-        "coin-mining" | "policy-violation" => CanonicalAttackType::Cryptomining,
-        "dns-tunnel" | "protocol-command-decode" => CanonicalAttackType::DnsTunnel,
+        "trojan-activity" | "malware-cnc" | "command-and-control" | "domain-c2" => CanonicalAttackType::C2Beacon,
+        "suspicious-login" | "unsuccessful-user" | "default-login-attempt" | "brute-force" => {
+            CanonicalAttackType::BruteForce
+        }
+        "coin-mining" => CanonicalAttackType::Cryptomining,
+        "dns-tunnel" => CanonicalAttackType::DnsTunnel,
         _ => CanonicalAttackType::Unknown,
     }
 }

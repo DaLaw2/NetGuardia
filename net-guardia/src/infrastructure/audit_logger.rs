@@ -96,7 +96,12 @@ impl AuditLogger {
 
         log!(AuditLog::AuditDriftEvent(event.drifted_features.len()));
 
-        if let Err(e) = self.db.insert_audit_log("system", "ml_drift_detected", &detail).await {
+        let action = if event.drifted_features.is_empty() {
+            "ml_drift_cleared"
+        } else {
+            "ml_drift_detected"
+        };
+        if let Err(e) = self.db.insert_audit_log("system", action, &detail).await {
             log!(AuditLog::AuditDriftDbWriteFailed(e.to_string()));
         }
     }

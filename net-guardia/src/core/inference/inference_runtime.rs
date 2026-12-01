@@ -6,7 +6,7 @@ use arc_swap::ArcSwap;
 use crossbeam::queue::SegQueue;
 use macros::log;
 use tokio::sync::broadcast;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::adapter::flow_trace_store::FsFlowTraceStore;
 use crate::adapter::model_loading::artifact_resolver::FsModelArtifactResolver;
@@ -27,6 +27,7 @@ use crate::domain::detection::flow_features::FlowFeatures;
 use crate::domain::detection::flow_tracker::FlowLimits;
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::manifest::ModelManifest;
+use crate::domain::detection::ml_detection::FlowKey;
 use crate::domain::detection::ml_inference_config::MLInferenceConfig;
 use crate::domain::detection::model_files::{MANIFEST_FILENAME, MODELS_DIR};
 use crate::domain::detection::model_source::ModelInfo;
@@ -52,6 +53,7 @@ impl InferenceRuntime {
         ml_manifest: Option<ModelManifest>,
         drift_detector: DriftDetectorHandle,
         audit_tx: broadcast::Sender<AuditEvent>,
+        connection_tx: mpsc::Sender<FlowKey>,
     ) -> Result<Self, Error> {
         let config = app_config.load();
         let batch_size = config.ml.inference.inference_batch_size;
@@ -83,7 +85,11 @@ impl InferenceRuntime {
                             manifest.runtime_feature_count(),
                             manifest.labels.len()
                         )));
-                        ModelSourceState::Active { adapter, info }
+                        ModelSourceState::Active {
+                            adapter,
+                            config: inference_config.clone(),
+                            info,
+                        }
                     }
                     Err(e) => {
                         log!(MLLog::ModelReloadFailed(e.to_string()));
@@ -103,7 +109,7 @@ impl InferenceRuntime {
             }
         };
 
-        let ml_inference = Arc::new(Inference::new(initial_state, inference_config.clone()));
+        let ml_inference = Arc::new(Inference::new(initial_state));
         let ml_alert = Arc::new(MLAlert::new(config.ml.alert_channel_capacity));
 
         let traffic_logger = if config.ml.inference.traffic_logging_mode {
@@ -158,6 +164,7 @@ impl InferenceRuntime {
             engine_config,
             flow_limits,
             traffic_logger,
+            connection_tx,
         ));
 
         let fusion_metrics = Arc::new(FusionMetrics::new());
