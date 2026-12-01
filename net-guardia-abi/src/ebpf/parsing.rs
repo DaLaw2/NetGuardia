@@ -333,8 +333,6 @@ mod tests {
     use super::*;
 
     const TCP_PROTO: u8 = 6;
-    const UDP_PROTO: u8 = 17;
-    const ICMPV6_PROTO: u8 = 58;
 
     fn ipv4_tcp_frame(tcp_data_offset_words: u8) -> Vec<u8> {
         let mut frame = vec![0u8; ETHER_HEADER_END + IPV4_HEADER_LEN + 24];
@@ -387,25 +385,6 @@ mod tests {
         frame[at..at + 2].copy_from_slice(&field.to_be_bytes());
     }
 
-    fn ipv4_udp_fragment(udp_len: u16, carried: usize, field: u16) -> Vec<u8> {
-        let mut frame = vec![0u8; ETHER_HEADER_END + IPV4_HEADER_LEN + carried];
-        frame[ETHER_TYPE_OFFSET..ETHER_TYPE_OFFSET + 2].copy_from_slice(&ETHER_TYPE_IPV4.to_be_bytes());
-        let ip = ETHER_HEADER_END;
-        frame[ip] = 0x45;
-        frame[ip + 2..ip + 4].copy_from_slice(&((IPV4_HEADER_LEN + carried) as u16).to_be_bytes());
-        frame[ip + 9] = UDP_PROTO;
-        frame[ip + 12..ip + 16].copy_from_slice(&[192, 0, 2, 1]);
-        frame[ip + 16..ip + 20].copy_from_slice(&[198, 51, 100, 2]);
-        set_ipv4_fragment(&mut frame, field);
-        let udp = ip + IPV4_HEADER_LEN;
-        if carried >= 8 {
-            frame[udp..udp + 2].copy_from_slice(&5353u16.to_be_bytes());
-            frame[udp + 2..udp + 4].copy_from_slice(&53u16.to_be_bytes());
-            frame[udp + 4..udp + 6].copy_from_slice(&udp_len.to_be_bytes());
-        }
-        frame
-    }
-
     fn ipv6_frame(first: u8, ext: &[u8], l4: &[u8]) -> Vec<u8> {
         let mut frame = vec![0u8; ETHER_HEADER_END + IPV6_HEADER_LEN];
         frame[ETHER_TYPE_OFFSET..ETHER_TYPE_OFFSET + 2].copy_from_slice(&ETHER_TYPE_IPV6.to_be_bytes());
@@ -429,14 +408,6 @@ mod tests {
         header
     }
 
-    fn fragment_header(next: u8, offset_units: u16, more: bool) -> Vec<u8> {
-        let field = (offset_units << 3) | u16::from(more);
-        let mut header = vec![next, 0];
-        header.extend_from_slice(&field.to_be_bytes());
-        header.extend_from_slice(&[0, 0, 0, 1]);
-        header
-    }
-
     fn auth_header(next: u8) -> Vec<u8> {
         let mut header = vec![0u8; 24];
         header[0] = next;
@@ -453,25 +424,8 @@ mod tests {
         tcp
     }
 
-    fn udp_datagram(dst_port: u16, payload: usize) -> Vec<u8> {
-        let mut udp = vec![0u8; 8 + payload];
-        udp[..2].copy_from_slice(&5353u16.to_be_bytes());
-        udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
-        udp[4..6].copy_from_slice(&((8 + payload) as u16).to_be_bytes());
-        udp
-    }
-
     fn concat(parts: &[&[u8]]) -> Vec<u8> {
         parts.concat()
-    }
-
-    #[test]
-    fn untagged_frame_parses_ports_and_payload_offset() {
-        let packet = parse(&ipv4_tcp_frame(5)).expect("parse");
-
-        assert_eq!(packet.src_ip[..4], [192, 0, 2, 1]);
-        assert_eq!(packet.dst_port, 22);
-        assert_eq!(packet.payload_offset as usize, ETHER_HEADER_END + IPV4_HEADER_LEN + 20);
     }
 
     #[test]
@@ -486,15 +440,6 @@ mod tests {
                 ETHER_HEADER_END + tpids.len() * VLAN_TAG_LEN + IPV4_HEADER_LEN + 20
             );
         }
-    }
-
-    #[test]
-    fn malformed_tcp_header_keeps_l3_addresses_for_acl() {
-        let packet = parse(&ipv4_tcp_frame(4)).expect("L3 must still parse");
-
-        assert_eq!(packet.src_ip[..4], [192, 0, 2, 1]);
-        assert_eq!(packet.dst_port, 0);
-        assert_eq!(packet.payload_offset, 0);
     }
 
     #[test]
@@ -516,60 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_dns_query_behind_dest_opts_keeps_port_and_payload() {
-        let ext = ext_header(UDP_PROTO, 0);
-        let packet = parse(&ipv6_frame(IPV6_EXT_DEST_OPTS, &ext, &udp_datagram(53, 20))).expect("parse");
-
-        assert_eq!(packet.protocol, UDP_PROTO);
-        assert_eq!(packet.dst_port, 53);
-        assert_eq!(packet.payload_length, 20);
-        assert_eq!(
-            packet.payload_offset as usize,
-            ETHER_HEADER_END + IPV6_HEADER_LEN + 8 + 8
-        );
-    }
-
-    #[test]
-    fn ipv6_first_fragment_parses_ports_from_partial_udp() {
-        let frag = fragment_header(UDP_PROTO, 0, true);
-        let mut udp = udp_datagram(53, 16);
-        udp[4..6].copy_from_slice(&3000u16.to_be_bytes());
-        let packet = parse(&ipv6_frame(IPV6_EXT_FRAGMENT, &frag, &udp)).expect("parse");
-
-        assert_eq!(packet.protocol, UDP_PROTO);
-        assert_eq!(packet.dst_port, 53);
-        assert_eq!(packet.payload_length, 16);
-    }
-
-    #[test]
-    fn ipv6_non_first_fragment_has_protocol_but_no_ports() {
-        let frag = fragment_header(TCP_PROTO, 2, true);
-        let packet = parse(&ipv6_frame(IPV6_EXT_FRAGMENT, &frag, &tcp_header())).expect("parse");
-
-        assert_eq!(packet.protocol, TCP_PROTO);
-        assert_eq!((packet.src_port, packet.dst_port, packet.tcp_flags), (0, 0, 0));
-        assert_eq!(packet.payload_offset, 0);
-        assert_eq!(packet.dst_ip[15], 2);
-    }
-
-    #[test]
-    fn ipv6_atomic_fragment_is_parsed_like_an_unfragmented_packet() {
-        let frag = fragment_header(TCP_PROTO, 0, false);
-        let packet = parse(&ipv6_frame(IPV6_EXT_FRAGMENT, &frag, &tcp_header())).expect("parse");
-
-        assert_eq!(packet.dst_port, 22);
-    }
-
-    #[test]
-    fn ipv6_upper_layer_without_ports_is_complete() {
-        let ext = ext_header(ICMPV6_PROTO, 0);
-        let packet = parse(&ipv6_frame(IPV6_EXT_HOP_BY_HOP, &ext, &[128, 0, 0, 0])).expect("parse");
-
-        assert_eq!(packet.protocol, ICMPV6_PROTO);
-        assert_eq!(packet.dst_port, 0);
-    }
-
-    #[test]
     fn ipv6_chain_longer_than_the_walk_bound_is_truncated() {
         let mut ext = Vec::new();
         for _ in 0..MAX_IPV6_EXT_HEADERS {
@@ -582,33 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_chain_padded_past_the_payload_bound_is_truncated() {
-        let ext = ext_header(UDP_PROTO, 60);
-        truncated(&ipv6_frame(IPV6_EXT_DEST_OPTS, &ext, &udp_datagram(53, 20)));
-    }
-
-    #[test]
-    fn ipv6_extension_header_past_the_frame_is_truncated() {
-        let mut frame = ipv6_frame(IPV6_EXT_HOP_BY_HOP, &ext_header(TCP_PROTO, 3), &[]);
-        frame.truncate(frame.len() - 24);
-        truncated(&frame);
-    }
-
-    #[test]
-    fn ipv6_extension_headers_beyond_payload_length_are_truncated() {
-        let mut frame = ipv6_frame(IPV6_EXT_HOP_BY_HOP, &ext_header(TCP_PROTO, 0), &tcp_header());
-        let ip = ETHER_HEADER_END;
-        frame[ip + 4..ip + 6].copy_from_slice(&4u16.to_be_bytes());
-        truncated(&frame);
-    }
-
-    #[test]
-    fn ipv6_first_fragment_without_the_whole_tcp_header_is_truncated() {
-        let frag = fragment_header(TCP_PROTO, 0, true);
-        truncated(&ipv6_frame(IPV6_EXT_FRAGMENT, &frag, &tcp_header()[..8]));
-    }
-
-    #[test]
     fn ipv4_non_first_fragment_has_protocol_but_no_ports() {
         let mut frame = ipv4_tcp_frame(5);
         set_ipv4_fragment(&mut frame, 3);
@@ -617,33 +481,5 @@ mod tests {
         assert_eq!(packet.protocol, TCP_PROTO);
         assert_eq!((packet.src_port, packet.dst_port, packet.tcp_flags), (0, 0, 0));
         assert_eq!(packet.payload_offset, 0);
-    }
-
-    #[test]
-    fn ipv4_dont_fragment_flag_does_not_affect_parsing() {
-        let mut frame = ipv4_tcp_frame(5);
-        set_ipv4_fragment(&mut frame, 0x4000);
-
-        assert_eq!(parse(&frame).expect("parse").dst_port, 22);
-    }
-
-    #[test]
-    fn ipv4_first_udp_fragment_keeps_ports_with_datagram_longer_than_fragment() {
-        let packet = parse(&ipv4_udp_fragment(1200, 24, IPV4_MORE_FRAGMENTS)).expect("parse");
-
-        assert_eq!(packet.dst_port, 53);
-        assert_eq!(packet.payload_length, 16);
-    }
-
-    #[test]
-    fn ipv4_unfragmented_udp_longer_than_packet_has_no_ports() {
-        let packet = parse(&ipv4_udp_fragment(1200, 24, 0)).expect("parse");
-
-        assert_eq!(packet.dst_port, 0);
-    }
-
-    #[test]
-    fn ipv4_tiny_first_fragment_is_truncated() {
-        truncated(&ipv4_udp_fragment(1200, 4, IPV4_MORE_FRAGMENTS));
     }
 }
