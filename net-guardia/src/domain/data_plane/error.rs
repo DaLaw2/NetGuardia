@@ -7,6 +7,9 @@ traceable! {
         #[error("Failed to initialize eBPF logger")]
         LoggerInitFailed => tracing::Level::ERROR,
 
+        #[error("Failed to register the eBPF log map with the runtime")]
+        LoggerRegisterFailed => tracing::Level::ERROR,
+
         #[error("eBPF object not found")]
         EbpfNotFound => tracing::Level::ERROR,
 
@@ -34,6 +37,17 @@ traceable! {
 
         #[error("Failed to configure AF_XDP")]
         AfXdpSetFailed => tracing::Level::ERROR,
+
+        #[error("Failed to read the RX queue count of {ifname}")]
+        QueueCountUnavailable { ifname: String } => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("{ifname} exposes {count} RX queues; at most {max} are supported")]
+        TooManyQueues { ifname: String, count: u32, max: u32 } => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("Interface name {ifname} contains a NUL byte")]
+        InvalidInterfaceName { ifname: String } => tracing::Level::ERROR,
 
         #[no_source]
         #[error("Failed to remove limit on locked memory, ret is: {ret}")]
@@ -92,6 +106,10 @@ traceable! {
         #[no_source]
         #[error("Invalid country code: {code}")]
         InvalidCountryCode { code: String } => tracing::Level::WARN,
+
+        #[no_source]
+        #[error("Geo blocking needs {required} {family} prefixes but the map holds at most {max}")]
+        GeoCapacityExceeded { family: String, required: usize, max: usize } => tracing::Level::WARN,
 
         #[error("Invalid GeoIP CIDR literal '{cidr}': {err}")]
         InvalidGeoIpCidr { cidr: String } => tracing::Level::ERROR,

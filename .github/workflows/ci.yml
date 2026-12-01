@@ -55,8 +55,9 @@ jobs:
           components: clippy
 
       - name: Install Rust nightly toolchain (for eBPF)
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-11-25
           components: rust-src
 
       # Ensure stable is the default so cargo check/test/clippy use stable.
@@ -75,7 +76,7 @@ jobs:
 
       - name: Install bpf-linker
         run: |
-          cargo binstall bpf-linker --no-confirm --force
+          cargo binstall bpf-linker@0.13.0 --no-confirm --force
           ls -la "$HOME/.cargo/bin/bpf-linker"
         timeout-minutes: 45
 
@@ -84,6 +85,9 @@ jobs:
 
       - name: cargo test default workspace members
         run: cargo test
+
+      - name: cargo test net-guardia-abi kernel parsers
+        run: cargo test -p net-guardia-abi --features user,kernel
 
       - name: cargo clippy default workspace members
         run: cargo clippy -- -D warnings

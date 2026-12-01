@@ -11,13 +11,14 @@ use aya_ebpf::programs::XdpContext;
 use aya_log_ebpf::info;
 use net_guardia_abi::define::drop_reason::*;
 use net_guardia_abi::define::pipeline::*;
+use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use net_guardia_abi::ebpf::parsing;
-use net_guardia_abi::ebpf::symmetric_hash::symmetric_queue_id;
+use net_guardia_abi::ebpf::parsing::HeaderChain;
 use net_guardia_abi::model::drop_event::DropEvent;
 use net_guardia_abi::model::ip_address::IpVersion;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
-use crate::action::{access_control, protocol_filter, rate_limit};
+use crate::action::{access_control, dns_filter, protocol_filter, rate_limit};
 
 #[map]
 static PROGRAM_ARRAY: ProgramArray = ProgramArray::with_max_entries(MAX_STAGES, 0);
@@ -26,16 +27,16 @@ static NEXT_STAGE: Array<u32> = Array::with_max_entries(MAX_STAGES, 0);
 #[map]
 static PARSED_PACKET: PerCpuArray<ParsedPacket> = PerCpuArray::with_max_entries(1, 0);
 #[map]
-static INGRESS_XSKS_MAP: XskMap = XskMap::pinned(64, 0);
-#[map]
-static NUM_QUEUES: Array<u32> = Array::with_max_entries(1, 0);
+static INGRESS_XSKS_MAP: XskMap = XskMap::pinned(MAX_XSK_QUEUES, 0);
 #[map]
 static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
 #[xdp]
 pub fn net_guardia(ctx: XdpContext) -> u32 {
     unsafe {
-        packet_intake(&ctx);
+        if packet_intake(&ctx) {
+            return xdp_action::XDP_DROP;
+        }
         let _ = PROGRAM_ARRAY.tail_call(&ctx, STAGE_TRANSMISSION);
         xdp_action::XDP_PASS
     }
@@ -57,32 +58,31 @@ fn chain_next(ctx: &XdpContext, current_id: u32) {
 fn emit_drop_event(pkt: &ParsedPacket, reason: u8) {
     if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
         unsafe {
-            let event = &mut *entry.as_mut_ptr();
-            event.timestamp_ns = bpf_ktime_get_ns();
-            event.src_ip = pkt.src_ip;
-            event.dst_ip = pkt.dst_ip;
-            event.src_port = pkt.src_port;
-            event.dst_port = pkt.dst_port;
-            event.protocol = pkt.protocol;
-            event.reason = reason;
-            event.ip_version = pkt.ip_version;
-            event._pad = 0;
+            (*entry.as_mut_ptr()).fill(pkt, reason, bpf_ktime_get_ns());
         }
         entry.submit(0);
     }
 }
 
 #[inline(always)]
-unsafe fn packet_intake(ctx: &XdpContext) {
+unsafe fn packet_intake(ctx: &XdpContext) -> bool {
     let Some(ptr) = PARSED_PACKET.get_ptr_mut(0) else {
-        return;
+        return false;
     };
-    if unsafe { parsing::parse_packet(ctx.data(), ctx.data_end(), ptr).is_some() } {
-        unsafe {
-            (*ptr).timestamp_ns = bpf_ktime_get_ns();
+    match unsafe { parsing::parse_packet(ctx.data(), ctx.data_end(), ptr) } {
+        Some(HeaderChain::Complete) => {
+            unsafe {
+                (*ptr).timestamp_ns = bpf_ktime_get_ns();
+            }
+            chain_next(ctx, STAGE_ENTRY);
         }
-        chain_next(ctx, STAGE_ENTRY);
+        Some(HeaderChain::Truncated) => {
+            emit_drop_event(unsafe { &*ptr }, DROP_REASON_HEADER_CHAIN);
+            return true;
+        }
+        None => {}
     }
+    false
 }
 
 #[xdp]
@@ -207,18 +207,22 @@ unsafe fn try_protocol_filter(ctx: &XdpContext) -> Result<u32, ()> {
     }
 }
 
-#[inline(always)]
-unsafe fn compute_symmetric_queue_id() -> Option<u32> {
-    unsafe {
-        let pkt = &*PARSED_PACKET.get_ptr(0)?;
-        let num_q = *NUM_QUEUES.get(0)?;
-        symmetric_queue_id(pkt, num_q)
+#[xdp]
+pub fn dns_filter(ctx: XdpContext) -> u32 {
+    if let Some(ptr) = PARSED_PACKET.get_ptr(0) {
+        let pkt = unsafe { &*ptr };
+        if dns_filter::is_blacklisted_query(ctx.data(), ctx.data_end(), pkt) {
+            emit_drop_event(pkt, DROP_REASON_DNS_BLACKLIST);
+            return xdp_action::XDP_DROP;
+        }
     }
+    chain_next(&ctx, STAGE_DNS);
+    xdp_action::XDP_PASS
 }
 
 #[xdp]
 pub fn transmission(ctx: XdpContext) -> u32 {
-    let queue_id = unsafe { compute_symmetric_queue_id().unwrap_or((*ctx.ctx).rx_queue_index) };
+    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match INGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
         Err(_) => xdp_action::XDP_PASS,

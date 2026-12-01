@@ -3,7 +3,7 @@ use std::net::{SocketAddrV4, SocketAddrV6};
 use actix_web::{HttpResponse, Responder, Scope, web};
 use serde::Deserialize;
 
-use crate::adapter::http::helpers::{bad_request, internal_error, ok_or_error};
+use crate::adapter::http::helpers::{bad_request, conflict, internal_error, ok_or_error};
 use crate::common::error::Error;
 use crate::core::data_plane::acl_service::AclService;
 use crate::domain::data_plane::direction::FlowDirection;
@@ -105,6 +105,7 @@ async fn unblock_geo_countries(body: web::Json<CountryCodesRequest>, acl: web::D
 fn geo_block_error(error: Error) -> HttpResponse {
     match &error {
         Error::Ebpf(EbpfError::InvalidCountryCode { .. }) => bad_request(error),
+        Error::Ebpf(EbpfError::GeoCapacityExceeded { .. }) => conflict(error),
         _ => internal_error(error),
     }
 }

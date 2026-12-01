@@ -2,6 +2,7 @@ use core::slice;
 
 use aya_ebpf::macros::map;
 use aya_ebpf::maps::{Array, HashMap};
+use net_guardia_abi::define::offset::MAX_PAYLOAD_OFFSET;
 use net_guardia_abi::define::setting::MAX_RULES;
 use net_guardia_abi::define::tcp_flags::*;
 use net_guardia_abi::model::empty::EmptyMapValue;
@@ -62,24 +63,10 @@ fn http_service_violation<K>(
             if pkt.tcp_flags & (TCP_PSH | TCP_ACK) != (TCP_PSH | TCP_ACK) {
                 return false;
             }
-            if start + 15 > end {
+            let payload_offset = pkt.payload_offset as usize;
+            if payload_offset == 0 || payload_offset > MAX_PAYLOAD_OFFSET {
                 return false;
             }
-            let l4_offset = match pkt.ip_version {
-                value if value == IpVersion::V4.as_u8() => {
-                    14 + ((unsafe { *((start + 14) as *const u8) } & 0x0F) as usize) * 4
-                }
-                value if value == IpVersion::V6.as_u8() => 14 + 40,
-                _ => return false,
-            };
-            if start + l4_offset + 13 > end {
-                return false;
-            }
-            let doff = (unsafe { *((start + l4_offset + 12) as *const u8) } >> 4) as usize;
-            if !(5..=15).contains(&doff) {
-                return false;
-            }
-            let payload_offset = l4_offset + doff * 4;
             match get_http_request_method(start, end, payload_offset) {
                 Some(http_method) => unsafe { *allow_method & http_method == 0 },
                 None => false,

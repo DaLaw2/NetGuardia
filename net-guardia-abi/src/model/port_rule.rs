@@ -45,15 +45,7 @@ impl PortRule {
         if self.is_match_all() {
             return true;
         }
-        for i in 0..(self.count as usize) {
-            if i >= MAX_RULES_PORT {
-                break;
-            }
-            if self.ports[i] == port {
-                return true;
-            }
-        }
-        false
+        self.ports.iter().take(self.count as usize).any(|&p| p == port)
     }
 
     #[cfg(feature = "user")]
@@ -61,13 +53,8 @@ impl PortRule {
         if self.is_match_all() {
             return true;
         }
-        for i in 0..(self.count as usize) {
-            if i >= MAX_RULES_PORT {
-                return false;
-            }
-            if self.ports[i] == port {
-                return true;
-            }
+        if self.ports.iter().take(self.count as usize).any(|&p| p == port) {
+            return true;
         }
         if (self.count as usize) >= MAX_RULES_PORT {
             return false;

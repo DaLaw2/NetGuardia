@@ -13,7 +13,7 @@ RUN dnf install -y epel-release && \
     tcpdump \
     net-tools \
     iputils \
-    curl wget \
+    curl wget tar zstd \
     git \
     gh \
     vim \
@@ -25,13 +25,21 @@ RUN dnf install -y epel-release && \
     openssl-devel \
     && dnf clean all
 
+ARG EBPF_NIGHTLY=nightly-2026-11-25
+ARG BPF_LINKER_VERSION=0.13.0
+ARG BPF_LINKER_SHA256=0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410
+
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.95.0 \
     && /root/.cargo/bin/rustup component add clippy rustfmt --toolchain 1.95.0 \
-    && /root/.cargo/bin/rustup toolchain install nightly --component rust-src \
+    && /root/.cargo/bin/rustup toolchain install ${EBPF_NIGHTLY} --component rust-src \
     && /root/.cargo/bin/rustup default 1.95.0
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-RUN cargo install bpf-linker --version 0.10.3 --locked
+RUN curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/bpf-linker.tar.zst \
+        https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst \
+    && echo "${BPF_LINKER_SHA256}  /tmp/bpf-linker.tar.zst" | sha256sum -c - \
+    && tar --zstd -xf /tmp/bpf-linker.tar.zst -C /root/.cargo/bin bpf-linker \
+    && rm /tmp/bpf-linker.tar.zst
 
 RUN ln -s /usr/bin/node-24 /usr/local/bin/node && \
     ln -s /usr/bin/npm-24 /usr/local/bin/npm && \

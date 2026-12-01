@@ -8,6 +8,7 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DEV_SCRIPT="$ROOT_DIR/deploy/scripts/dev.sh"
+VETH_QUEUES="${VETH_QUEUES:-2}"
 NG_API="http://10.10.3.10:8080"
 ADMIN_USER="admin"
 ADMIN_PASSWORD="E2eAdmin20040421!"
@@ -16,6 +17,8 @@ COOKIE_JAR="/tmp/netguardia-e2e-cookies.txt"
 RUN_LOG="${RUN_LOG:-/tmp/netguardia-ebpf-e2e.log}"
 START_TIMEOUT_SECS="${START_TIMEOUT_SECS:-240}"
 POLL_INTERVAL_SECS=2
+COUNTER_TIMEOUT_SECS="${COUNTER_TIMEOUT_SECS:-10}"
+SHUTDOWN_LOG_START=1
 
 SUDO_PASSWORD=""
 RUNTIME=""
@@ -160,6 +163,19 @@ counter_unchanged() {
     [[ "$after" =~ ^[0-9]+$ ]] && (( after == before ))
 }
 
+wait_counter_increased() {
+    local field="$1"
+    local before="$2"
+    local deadline=$((SECONDS + COUNTER_TIMEOUT_SECS))
+    while (( SECONDS < deadline )); do
+        if counter_increased "$field" "$before"; then
+            return 0
+        fi
+        sleep "$POLL_INTERVAL_SECS"
+    done
+    return 1
+}
+
 wait_for_log() {
     local pattern="$1"
     local deadline=$((SECONDS + START_TIMEOUT_SECS))
@@ -282,11 +298,31 @@ shutdown_net_guardia() {
     fi
 }
 
+mark_shutdown_log_start() {
+    local lines
+    lines="$(wc -l <"$RUN_LOG" 2>/dev/null || echo 0)"
+    SHUTDOWN_LOG_START=$((lines + 1))
+}
+
+shutdown_log() {
+    tail -n "+${SHUTDOWN_LOG_START}" "$RUN_LOG" 2>/dev/null
+}
+
 assert_clean_shutdown() {
     local pids
     pids="$(find_net_guardia_pids || true)"
-    [[ -z "$pids" ]] || return 1
-    ! ng_exec "bpftool net show | grep -Eq 'ng-ext|ng-int|net_guardia|xdp.*id'"
+    if [[ -n "$pids" ]]; then
+        echo "  net-guardia still running: $pids" >&2
+        return 1
+    fi
+    if ng_exec "bpftool net show | grep -Eq 'ng-ext|ng-int|net_guardia|xdp.*id'"; then
+        echo "  XDP link still attached" >&2
+        return 1
+    fi
+    if ! shutdown_log | grep -q "Termination completed"; then
+        echo "  shutdown did not log 'Termination completed'" >&2
+        return 1
+    fi
 }
 
 cleanup() {
@@ -297,6 +333,17 @@ cleanup() {
 }
 
 trap cleanup EXIT
+
+redirects_beyond_queue0() {
+    local ifname="$1"
+    local total
+    total="$(ng_exec "ethtool -S $ifname" | awk '/rx_queue_[1-9][0-9]*_xdp_redirect:/ {sum += $2} END {print sum + 0}')"
+    (( total > 0 ))
+}
+
+concurrent_flows_forwarded() {
+    external_exec "fails=0; for i in \$(seq 1 40); do curl -fsS --max-time 5 -o /dev/null http://10.10.2.2/ || fails=\$((fails + 1)); done; [ \$fails -eq 0 ]"
+}
 
 setup_ipv6_topology() {
     external_exec "ip -6 addr add fd00:1::2/64 dev ext-eth0 2>/dev/null || true; ip -6 addr add fd00:1::5/64 dev ext-eth0 2>/dev/null || true; ip -6 route replace default via fd00:1::1"
@@ -417,6 +464,34 @@ send(pkt, count=5, inter=0.05)
 PY"
 }
 
+send_dns_query_from_internal() {
+    local domain="$1"
+    internal_exec "python3 - '$domain' <<'PY'
+import sys
+from scapy.all import IP, UDP, DNS, DNSQR, send, conf
+conf.verb = 0
+domain = sys.argv[1]
+pkt = IP(src='10.10.2.2', dst='10.10.1.2')/UDP(sport=53000, dport=53)/DNS(rd=1, qd=DNSQR(qname=domain))
+send(pkt, count=5, inter=0.05)
+PY"
+}
+
+send_ipv6_ext_dns_query() {
+    local domain="$1"
+    local dest_opts="$2"
+    external_exec "python3 - '$domain' '$dest_opts' <<'PY'
+import sys
+from scapy.all import IPv6, IPv6ExtHdrHopByHop, IPv6ExtHdrDestOpt, UDP, DNS, DNSQR, send, conf
+conf.verb = 0
+domain, dest_opts = sys.argv[1], int(sys.argv[2])
+pkt = IPv6(src='fd00:1::2', dst='fd00:2::2')/IPv6ExtHdrHopByHop()
+for _ in range(dest_opts):
+    pkt = pkt/IPv6ExtHdrDestOpt()
+pkt = pkt/UDP(sport=53000, dport=53)/DNS(rd=1, qd=DNSQR(qname=domain))
+send(pkt, count=5, inter=0.05)
+PY"
+}
+
 send_geo_packet() {
     local source_ip="$1"
     router_exec "ip addr add '$source_ip/32' dev rtr-int 2>/dev/null || true; ping -c 5 -W 1 -I '$source_ip' 10.10.2.2 >/dev/null 2>&1 || true"
@@ -493,7 +568,7 @@ echo "  NetGuardia eBPF E2E Gate"
 echo "=========================================="
 
 echo "--- Environment setup ---"
-run_sudo "$DEV_SCRIPT"
+run_sudo env VETH_QUEUES="$VETH_QUEUES" "$DEV_SCRIPT"
 detect_runtime
 kill_existing_net_guardia
 detach_xdp_links
@@ -507,7 +582,10 @@ check "setup/status becomes reachable" wait_for_http
 check "setup completion starts full system" complete_setup_if_needed
 check "ng-ext XDP attach logged" wait_for_log "XDP attached to ng-ext"
 check "ng-int XDP attach logged" wait_for_log "XDP attached to ng-int"
-check "XSK queue starts" wait_for_log "Queue pair 0 started successfully"
+check "XSK queue starts" wait_for_log "AF_XDP socket on ng-ext queue 0 started"
+last_queue=$((VETH_QUEUES - 1))
+check "XSK binds every ng-ext queue" wait_for_log "AF_XDP socket on ng-ext queue ${last_queue} started"
+check "XSK binds every ng-int queue" wait_for_log "AF_XDP socket on ng-int queue ${last_queue} started"
 check "full system initialized" wait_for_log "Full system initialization complete"
 check "login succeeds" login
 
@@ -571,21 +649,46 @@ echo "--- DNS blacklist ---"
 dns_before="$(drop_counter dns_blacklist)"
 api_expect_ok PUT /api/filter/dns/blacklist '{"domains":["evil.example.com"]}'
 send_dns_query evil.example.com
-sleep 1
-check "DNS blacklist counter increases" counter_increased dns_blacklist "$dns_before"
+check "DNS blacklist counter increases" wait_counter_increased dns_blacklist "$dns_before"
+dns_before="$(drop_counter dns_blacklist)"
+send_dns_query www.evil.example.com
+check "DNS blacklist matches a subdomain" wait_counter_increased dns_blacklist "$dns_before"
+dns_before="$(drop_counter dns_blacklist)"
+send_dns_query WWW.EVIL.Example.COM
+check "DNS blacklist ignores query name case" wait_counter_increased dns_blacklist "$dns_before"
+dns_before="$(drop_counter dns_blacklist)"
+send_dns_query_from_internal www.evil.example.com
+check "Egress DNS query from the internal side hits DNS blacklist" wait_counter_increased dns_blacklist "$dns_before"
 dns_allowed_before="$(drop_counter dns_blacklist)"
 send_dns_query allowed.example.com
 sleep 1
 check "Non-blacklisted DNS does not increase DNS blacklist drops" counter_unchanged dns_blacklist "$dns_allowed_before"
+dns6_before="$(drop_counter dns_blacklist)"
+send_ipv6_ext_dns_query evil.example.com 1
+check "IPv6 DNS query behind extension headers hits DNS blacklist" wait_counter_increased dns_blacklist "$dns6_before"
+chain_before="$(drop_counter header_chain)"
+send_ipv6_ext_dns_query allowed.example.com 1
+sleep 1
+check "IPv6 extension headers within the walk bound are not dropped" counter_unchanged header_chain "$chain_before"
+send_ipv6_ext_dns_query allowed.example.com 6
+check "IPv6 header chain beyond the walk bound is dropped" wait_counter_increased header_chain "$chain_before"
 api_expect_ok DELETE /api/filter/dns/blacklist '{"domains":["evil.example.com"]}'
 
 echo "--- GeoIP block ---"
 check "GeoIP block counter increases" geo_block_counter_increases
 
+if (( VETH_QUEUES > 1 )); then
+    echo "--- Multi-queue XSK ---"
+    check "Traffic redirected from ng-ext queues other than 0" redirects_beyond_queue0 ng-ext
+    check "Traffic redirected from ng-int queues other than 0" redirects_beyond_queue0 ng-int
+    check "Concurrent flows on all queues are forwarded" concurrent_flows_forwarded
+fi
+
 echo "--- Graceful shutdown ---"
 cleanup_api_state
+mark_shutdown_log_start
 shutdown_net_guardia
-check "No residual XDP link or net-guardia process" assert_clean_shutdown
+check "Clean shutdown: no residual XDP link or process, termination completed" assert_clean_shutdown
 
 trap - EXIT
 

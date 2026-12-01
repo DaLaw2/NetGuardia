@@ -1,24 +1,27 @@
+use std::ffi::CString;
+use std::io;
 use std::sync::Arc;
 
+use ::log::Log;
 use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::maps::{Array, MapData, ProgramArray};
-use aya::programs::{Xdp, XdpFlags};
+use aya::programs::{Xdp, XdpMode};
 use aya_log::EbpfLogger;
 use macros::log;
 use net_guardia_abi::define::pipeline::*;
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
 
 use crate::adapter::ebpf::EbpfServices;
 use crate::common::error::Error;
 use crate::common::log::system::SystemLog;
-use crate::core::data_plane::dns_filter::DnsFilter;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::system::health::EbpfHealth;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
 use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime};
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
-use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 
 struct EbpfBuild {
     ingress: Ebpf,
@@ -28,15 +31,13 @@ struct EbpfBuild {
 }
 
 pub fn build_data_plane(foundation: &FoundationRuntime) -> (DataPlaneRuntime, Arc<dyn DnsFilterPort>) {
-    let dns_filter = Arc::new(DnsFilter::new());
-    let dns_query_filter: Arc<dyn DnsQueryFilter> = dns_filter.clone();
-    let dns_filter_port: Arc<dyn DnsFilterPort> = dns_filter;
-    let data_plane = build_ebpf_runtime(foundation, dns_query_filter);
+    let data_plane = build_ebpf_runtime(foundation);
+    let dns_filter_port: Arc<dyn DnsFilterPort> = data_plane.ebpf_services.dns_blacklist.clone();
     (data_plane, dns_filter_port)
 }
 
-fn build_ebpf_runtime(foundation: &FoundationRuntime, dns_query_filter: Arc<dyn DnsQueryFilter>) -> DataPlaneRuntime {
-    match try_build_ebpf(&foundation.app_config, dns_query_filter.clone()) {
+fn build_ebpf_runtime(foundation: &FoundationRuntime) -> DataPlaneRuntime {
+    match try_build_ebpf(&foundation.app_config) {
         Ok(build) => DataPlaneRuntime {
             ingress_ebpf: Some(build.ingress),
             egress_ebpf: Some(build.egress),
@@ -50,30 +51,21 @@ fn build_ebpf_runtime(foundation: &FoundationRuntime, dns_query_filter: Arc<dyn 
                 ingress_ebpf: None,
                 egress_ebpf: None,
                 _ingress_program_array: None,
-                ebpf_services: Arc::new(EbpfServices::unavailable(
-                    foundation.app_config.clone(),
-                    dns_query_filter,
-                )),
+                ebpf_services: Arc::new(EbpfServices::unavailable(foundation.app_config.clone())),
             }
         }
     }
 }
 
-fn try_build_ebpf(
-    app_config: &Arc<ArcSwap<AppConfig>>,
-    dns_query_filter: Arc<dyn DnsQueryFilter>,
-) -> Result<EbpfBuild, Error> {
+fn try_build_ebpf(app_config: &Arc<ArcSwap<AppConfig>>) -> Result<EbpfBuild, Error> {
     let mut ingress = load_ebpf("ingress")?;
     let mut egress = load_ebpf("egress")?;
 
     let config = app_config.load();
     let pipeline = configure_ingress_pipeline(&mut ingress, &config.pipeline.ingress)?;
-    let num_queues = config.ebpf.combined_queue_count;
     drop(config);
-    write_num_queues(&mut ingress, num_queues)?;
-    write_num_queues(&mut egress, num_queues)?;
 
-    let services = EbpfServices::new(app_config.clone(), &mut ingress, &mut egress, dns_query_filter)?;
+    let services = EbpfServices::new(app_config.clone(), &mut ingress, &mut egress)?;
 
     Ok(EbpfBuild {
         ingress,
@@ -110,7 +102,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
 
     if stages.is_empty() {
         next_stage
-            .set(STAGE_ENTRY, STAGE_TRANSMISSION, 0)
+            .set(STAGE_ENTRY, &STAGE_TRANSMISSION, 0)
             .map_err(EbpfError::MapOperationError)?;
         return Ok(program_array);
     }
@@ -121,6 +113,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
             "access_control" => ("access_control", STAGE_ACCESS_CONTROL),
             "rate_limit" => ("rate_limit", STAGE_RATE_LIMIT),
             "service" => ("protocol_filter", STAGE_SERVICE),
+            "dns" => ("dns_filter", STAGE_DNS),
             _ => Err(EbpfError::ProgramNotFound)?,
         };
         let slot = (i + 1) as u32;
@@ -129,7 +122,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
     }
 
     next_stage
-        .set(STAGE_ENTRY, slots[0].1, 0)
+        .set(STAGE_ENTRY, &slots[0].1, 0)
         .map_err(EbpfError::MapOperationError)?;
 
     for i in 0..slots.len() {
@@ -140,7 +133,7 @@ fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<Prog
             STAGE_TRANSMISSION
         };
         next_stage
-            .set(stage_id, next_slot, 0)
+            .set(stage_id, &next_slot, 0)
             .map_err(EbpfError::MapOperationError)?;
     }
 
@@ -161,13 +154,6 @@ fn load_program(
     program.load().map_err(EbpfError::AttachProgramFailed)?;
     let fd = program.fd().map_err(EbpfError::ProgramFdFailed)?;
     program_array.set(slot, fd, 0).map_err(EbpfError::MapOperationError)?;
-    Ok(())
-}
-
-fn write_num_queues(ebpf: &mut Ebpf, num_queues: u32) -> Result<(), Error> {
-    let map = ebpf.map_mut("NUM_QUEUES").ok_or(EbpfError::MapNotFound)?;
-    let mut arr = Array::<_, u32>::try_from(map).map_err(EbpfError::MapOperationError)?;
-    arr.set(0, num_queues, 0).map_err(EbpfError::MapOperationError)?;
     Ok(())
 }
 
@@ -192,7 +178,8 @@ pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result
     if !already_loaded {
         xdp.load().map_err(EbpfError::LoadProgramFailed)?;
     }
-    match xdp.attach(ifname, XdpFlags::DRV_MODE) {
+    let interface = CString::new(ifname).map_err(|_| EbpfError::InvalidInterfaceName(ifname.to_string()))?;
+    match xdp.attach(&interface, XdpMode::Driver) {
         Ok(_) => {
             log!(EbpfLog::XdpAttachedNative(ifname.to_string()));
             return Ok("drv".to_string());
@@ -201,7 +188,7 @@ pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result
             log!(EbpfLog::XdpDrvModeFailed(ifname.to_string(), drv_err.to_string()));
         }
     }
-    match xdp.attach(ifname, XdpFlags::SKB_MODE) {
+    match xdp.attach(&interface, XdpMode::Skb) {
         Ok(_) => {
             log!(EbpfLog::XdpAttachedSkb(ifname.to_string()));
             Ok("skb".to_string())
@@ -214,7 +201,19 @@ pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result
 }
 
 pub fn aya_log_init(ingress_ebpf: &mut Ebpf, egress_ebpf: &mut Ebpf) -> Result<(), Error> {
-    EbpfLogger::init(ingress_ebpf).map_err(EbpfError::LoggerInitFailed)?;
-    EbpfLogger::init(egress_ebpf).map_err(EbpfError::LoggerInitFailed)?;
+    spawn_log_reader(EbpfLogger::init(ingress_ebpf).map_err(EbpfError::LoggerInitFailed)?)?;
+    spawn_log_reader(EbpfLogger::init(egress_ebpf).map_err(EbpfError::LoggerInitFailed)?)?;
+    Ok(())
+}
+
+fn spawn_log_reader<L: Log + Send + 'static>(logger: EbpfLogger<L>) -> Result<(), EbpfError> {
+    let mut log_fd = unsafe { AsyncFd::register_with_interest(logger, Interest::READABLE) }
+        .map_err(|err| EbpfError::LoggerRegisterFailed(io::Error::from(err)))?;
+    tokio::spawn(async move {
+        while let Ok(mut guard) = log_fd.readable_mut().await {
+            guard.get_inner_mut().flush();
+            guard.clear_ready();
+        }
+    });
     Ok(())
 }

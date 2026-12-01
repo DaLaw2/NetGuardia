@@ -3,12 +3,16 @@ use macros::config_settings;
 use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 
-pub const VALID_PIPELINE_STAGES: &[&str] = &["access_control", "rate_limit", "service"];
+pub const VALID_PIPELINE_STAGES: &[&str] = &["access_control", "rate_limit", "service", "dns"];
 
 #[config_settings(section = "pipeline")]
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
-    #[setting(key = "pipeline_ingress", default = "access_control,rate_limit,service", api = false)]
+    #[setting(
+        key = "pipeline_ingress",
+        default = "access_control,rate_limit,service,dns",
+        api = false
+    )]
     pub ingress: Vec<String>,
     #[setting(key = "pipeline_egress", default = "", api = false)]
     pub egress: Vec<String>,

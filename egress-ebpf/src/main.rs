@@ -1,25 +1,36 @@
 #![cfg_attr(any(target_arch = "bpf", target_os = "none"), no_std)]
 #![no_main]
+mod action;
 
 use aya_ebpf::bindings::xdp_action;
+use aya_ebpf::helpers::bpf_ktime_get_ns;
 use aya_ebpf::macros::{map, xdp};
-use aya_ebpf::maps::{Array, XskMap};
+use aya_ebpf::maps::{PerCpuArray, RingBuf, XskMap};
 use aya_ebpf::programs::XdpContext;
 #[allow(unused_imports)]
 use aya_log_ebpf::info;
+use net_guardia_abi::define::drop_reason::{DROP_REASON_DNS_BLACKLIST, DROP_REASON_HEADER_CHAIN};
+use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use net_guardia_abi::ebpf::parsing;
-use net_guardia_abi::ebpf::symmetric_hash::symmetric_queue_id;
+use net_guardia_abi::ebpf::parsing::HeaderChain;
+use net_guardia_abi::model::drop_event::DropEvent;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
-#[map]
-static NUM_QUEUES: Array<u32> = Array::with_max_entries(1, 0);
+use crate::action::dns_filter;
 
 #[map]
-static EGRESS_XSKS_MAP: XskMap = XskMap::pinned(64, 0);
+static EGRESS_XSKS_MAP: XskMap = XskMap::pinned(MAX_XSK_QUEUES, 0);
+#[map]
+static PARSED_PACKET: PerCpuArray<ParsedPacket> = PerCpuArray::with_max_entries(1, 0);
+#[map]
+static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
 
 #[xdp]
 pub fn net_guardia(ctx: XdpContext) -> u32 {
-    let queue_id = unsafe { compute_symmetric_queue_id(&ctx).unwrap_or((*ctx.ctx).rx_queue_index) };
+    if is_dropped(&ctx) {
+        return xdp_action::XDP_DROP;
+    }
+    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match EGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
         Err(_) => xdp_action::XDP_PASS,
@@ -27,13 +38,25 @@ pub fn net_guardia(ctx: XdpContext) -> u32 {
 }
 
 #[inline(always)]
-unsafe fn compute_symmetric_queue_id(ctx: &XdpContext) -> Option<u32> {
-    unsafe {
-        let mut pkt = core::mem::zeroed::<ParsedPacket>();
-        parsing::parse_packet(ctx.data(), ctx.data_end(), &mut pkt)?;
-        let num_q = *NUM_QUEUES.get(0)?;
-        symmetric_queue_id(&pkt, num_q)
+fn is_dropped(ctx: &XdpContext) -> bool {
+    let Some(ptr) = PARSED_PACKET.get_ptr_mut(0) else {
+        return false;
+    };
+    let (start, end) = (ctx.data(), ctx.data_end());
+    let reason = match unsafe { parsing::parse_packet(start, end, ptr) } {
+        Some(HeaderChain::Complete) if dns_filter::is_blacklisted_query(start, end, unsafe { &*ptr }) => {
+            DROP_REASON_DNS_BLACKLIST
+        }
+        Some(HeaderChain::Truncated) => DROP_REASON_HEADER_CHAIN,
+        _ => return false,
+    };
+    if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
+        unsafe {
+            (*entry.as_mut_ptr()).fill(&*ptr, reason, bpf_ktime_get_ns());
+        }
+        entry.submit(0);
     }
+    true
 }
 
 #[cfg(all(not(test), any(target_arch = "bpf", target_os = "none")))]

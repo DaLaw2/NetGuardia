@@ -8,13 +8,11 @@ default-members = ["net-guardia", "net-guardia-abi", "net-guardia-cli"]
 net-guardia-abi = { path = "net-guardia-abi" }
 macros = { path = "macros" }
 
-# eBPF - kernel side (pinned: aya-ebpf 0.1.2 was yanked, see aya-rs/aya#1400)
-aya-ebpf = { version = "=0.1.1", default-features = false }
-aya-log-ebpf = { version = "=0.1.0", default-features = false }
+aya-ebpf = { version = "=0.3.0", default-features = false }
+aya-log-ebpf = { version = "=0.3.0", default-features = false }
 
-# eBPF - userspace side
-aya = { version = "0.13.1", default-features = false }
-aya-log = { version = "0.2.1", default-features = false }
+aya = { version = "=0.16.0", default-features = false }
+aya-log = { version = "=0.4.0", default-features = false }
 network-types = { version = "0.2.0", default-features = false }
 
 # XDP
@@ -42,6 +40,7 @@ zip = "9.0.5"
 
 # Logging / tracing
 tracing = "0.1.44"
+log = { version = "0.4.35", default-features = false }
 tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry"] }
 

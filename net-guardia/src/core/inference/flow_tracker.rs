@@ -8,6 +8,7 @@ use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::user_packet::UserPacket;
 use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
 use crate::domain::detection::ml_detection::FlowKey;
+use crate::interface::data_plane::packet_sink::PacketSink;
 
 struct TrackedFlow {
     data: FlowData,
@@ -162,6 +163,12 @@ impl FlowTracker {
             removed += 1;
         }
         removed
+    }
+}
+
+impl PacketSink for FlowTracker {
+    fn process_packet(&self, packet: UserPacket, is_ingress: bool) {
+        FlowTracker::process_packet(self, packet, is_ingress);
     }
 }
 

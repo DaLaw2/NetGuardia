@@ -214,7 +214,7 @@ impl<T: NativeConvert + Pod> MapWrapper<T> {
             return Err(EbpfError::NotLoaded.into());
         };
         if port == 0 {
-            map.insert(ip, PortRule::new_match_all(), 0)
+            map.insert(&ip, &PortRule::new_match_all(), 0)
                 .map_err(EbpfError::MapOperationError)?;
             return Ok(());
         }
@@ -229,7 +229,7 @@ impl<T: NativeConvert + Pod> MapWrapper<T> {
             Err(EbpfError::RuleReachLimit)?;
         }
 
-        map.insert(ip, rule, 0).map_err(EbpfError::MapOperationError)?;
+        map.insert(&ip, &rule, 0).map_err(EbpfError::MapOperationError)?;
         Ok(())
     }
 
@@ -249,7 +249,7 @@ impl<T: NativeConvert + Pod> MapWrapper<T> {
                 map.remove(&ip).map_err(EbpfError::MapOperationError)?;
             }
             PortRuleRemoval::Update => {
-                map.insert(ip, rule, 0).map_err(EbpfError::MapOperationError)?;
+                map.insert(&ip, &rule, 0).map_err(EbpfError::MapOperationError)?;
             }
         }
         Ok(())

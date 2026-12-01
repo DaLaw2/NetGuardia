@@ -91,7 +91,7 @@ mod tests {
         );
         assert_eq!(
             db.get_config_value("pipeline_ingress").await.unwrap(),
-            Some("access_control,rate_limit,service".to_string())
+            Some("access_control,rate_limit,service,dns".to_string())
         );
     }
 

@@ -24,5 +24,6 @@ pub struct DropCounters {
     pub protocol_filter: u64,
     pub dns_blacklist: u64,
     pub geo_block: u64,
+    pub header_chain: u64,
     pub total: u64,
 }

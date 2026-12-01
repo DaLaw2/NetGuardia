@@ -1,186 +1,231 @@
+use net_guardia_abi::define::ip_header::{
+    IPV4_FRAGMENT_FIELD_OFFSET, IPV4_FRAGMENT_OFFSET_MASK, IPV4_MORE_FRAGMENTS, IPV6_EXT_FRAGMENT,
+    IPV6_FRAGMENT_FIELD_OFFSET, IPV6_FRAGMENT_OFFSET_MASK, IPV6_MORE_FRAGMENTS, IPV6_NEXT_HEADER_OFFSET,
+    MAX_IPV6_EXT_HEADERS, ipv6_ext_header_len, is_ipv6_ext_header,
+};
+use net_guardia_abi::define::offset::{
+    ETHER_HEADER_END, ETHER_TYPE_IPV4, ETHER_TYPE_IPV6, ETHER_TYPE_OFFSET, MAX_PAYLOAD_OFFSET, MAX_VLAN_TAGS,
+    VLAN_TAG_LEN, is_vlan_ether_type,
+};
+
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::user_packet::UserPacket;
 
-const ETH_HEADER_LEN: usize = 14;
 const IPV4_MIN_HEADER_LEN: usize = 20;
 const IPV6_HEADER_LEN: usize = 40;
 const TCP_MIN_HEADER_LEN: u16 = 20;
 const UDP_HEADER_LEN: u16 = 8;
+const PROTO_TCP: u8 = 6;
+const PROTO_UDP: u8 = 17;
 
 pub fn parse_packet_at(packet_data: &[u8], timestamp_us: u64) -> Option<(UserPacket, usize)> {
-    if packet_data.len() < ETH_HEADER_LEN {
-        return None;
-    }
-
-    let eth_type = u16::from_be_bytes([packet_data[12], packet_data[13]]);
-
-    match eth_type {
-        0x0800 => parse_ipv4(packet_data, timestamp_us),
-        0x86DD => parse_ipv6(packet_data, timestamp_us),
+    match l3_header(packet_data)? {
+        (ETHER_TYPE_IPV4, l3_start) => parse_ipv4(packet_data, l3_start, timestamp_us),
+        (ETHER_TYPE_IPV6, l3_start) => parse_ipv6(packet_data, l3_start, timestamp_us),
         _ => None,
     }
 }
 
-fn parse_ipv4(packet_data: &[u8], timestamp_us: u64) -> Option<(UserPacket, usize)> {
-    if packet_data.len() < ETH_HEADER_LEN + IPV4_MIN_HEADER_LEN {
+pub fn l3_header(frame: &[u8]) -> Option<(u16, usize)> {
+    if frame.len() < ETHER_HEADER_END {
         return None;
     }
+    let mut ether_type = read_be_u16(frame, ETHER_TYPE_OFFSET)?;
+    let mut l3_start = ETHER_HEADER_END;
+    for _ in 0..MAX_VLAN_TAGS {
+        if !is_vlan_ether_type(ether_type) {
+            break;
+        }
+        ether_type = read_be_u16(frame, l3_start + 2)?;
+        l3_start += VLAN_TAG_LEN;
+    }
+    Some((ether_type, l3_start))
+}
 
-    let ip_header = &packet_data[ETH_HEADER_LEN..];
+struct L4Header {
+    src_port: u16,
+    dst_port: u16,
+    tcp_flags: u8,
+    tcp_window_size: u16,
+    header_length: u16,
+    transport_len: u32,
+}
+
+fn parse_ipv4(packet_data: &[u8], l3_start: usize, timestamp_us: u64) -> Option<(UserPacket, usize)> {
+    let ip_header = packet_data.get(l3_start..l3_start + IPV4_MIN_HEADER_LEN)?;
     if ip_header[0] >> 4 != 4 {
         return None;
     }
 
-    let protocol_byte = ip_header[9];
+    let protocol = ip_header[9];
     let ihl = (ip_header[0] & 0x0F) as usize * 4;
-    let total_len = u16::from_be_bytes([ip_header[2], ip_header[3]]) as u32;
-    let total_len_usize = total_len as usize;
-
-    if ihl < IPV4_MIN_HEADER_LEN || total_len_usize < ihl || packet_data.len() < ETH_HEADER_LEN + total_len_usize {
+    let total_len = u16::from_be_bytes([ip_header[2], ip_header[3]]) as usize;
+    if ihl < IPV4_MIN_HEADER_LEN || total_len < ihl || packet_data.len() < l3_start + total_len {
         return None;
     }
+
+    let fragment_field = read_be_u16(ip_header, IPV4_FRAGMENT_FIELD_OFFSET)?;
+    if fragment_field & IPV4_FRAGMENT_OFFSET_MASK != 0 {
+        return None;
+    }
+    let first_fragment = fragment_field & IPV4_MORE_FRAGMENTS != 0;
 
     let mut src_ip = [0u8; 16];
     src_ip[..4].copy_from_slice(&ip_header[12..16]);
     let mut dst_ip = [0u8; 16];
     dst_ip[..4].copy_from_slice(&ip_header[16..20]);
 
-    if total_len_usize < ihl + 4 {
-        return None;
-    }
-
-    let transport_header = &ip_header[ihl..];
-    let src_port = u16::from_be_bytes([transport_header[0], transport_header[1]]);
-    let dst_port = u16::from_be_bytes([transport_header[2], transport_header[3]]);
-
-    let (tcp_flags, tcp_window_size, header_length, transport_len) = match protocol_byte {
-        6 => {
-            if total_len_usize < ihl + TCP_MIN_HEADER_LEN as usize {
-                return None;
-            }
-
-            let data_offset = (transport_header[12] >> 4) as u16 * 4;
-            if data_offset < TCP_MIN_HEADER_LEN || total_len_usize < ihl + data_offset as usize {
-                return None;
-            }
-            let flags = transport_header[13];
-            let window = u16::from_be_bytes([transport_header[14], transport_header[15]]);
-
-            (flags, window, data_offset, total_len.saturating_sub(ihl as u32))
-        }
-        17 => {
-            if total_len_usize < ihl + UDP_HEADER_LEN as usize {
-                return None;
-            }
-            let udp_len = u16::from_be_bytes([transport_header[4], transport_header[5]]) as u32;
-            if udp_len < UDP_HEADER_LEN as u32 || total_len < ihl as u32 + udp_len {
-                return None;
-            }
-            (0u8, 0, UDP_HEADER_LEN, udp_len)
-        }
-        _ => return None,
-    };
-
-    let payload_length = transport_len.saturating_sub(header_length as u32);
-    let payload_start = ETH_HEADER_LEN + ihl + header_length as usize;
-
-    let packet = UserPacket {
-        ip_version: IpVersion::V4,
-        protocol: protocol_byte,
-        tcp_flags,
+    let l4_start = l3_start + ihl;
+    let l4 = parse_l4(packet_data, l4_start, total_len - ihl, protocol, first_fragment)?;
+    let packet = user_packet(
+        IpVersion::V4,
+        protocol,
         src_ip,
         dst_ip,
-        src_port,
-        dst_port,
-        packet_length: total_len,
-        payload_length,
-        header_length,
-        tcp_window_size,
+        total_len as u32,
+        &l4,
         timestamp_us,
-        is_forward: false,
-    };
-
-    Some((packet, payload_start))
+    );
+    Some((packet, l4_start + l4.header_length as usize))
 }
 
-fn parse_ipv6(packet_data: &[u8], timestamp_us: u64) -> Option<(UserPacket, usize)> {
-    if packet_data.len() < ETH_HEADER_LEN + IPV6_HEADER_LEN {
-        return None;
-    }
-
-    let ip_header = &packet_data[ETH_HEADER_LEN..];
+fn parse_ipv6(packet_data: &[u8], l3_start: usize, timestamp_us: u64) -> Option<(UserPacket, usize)> {
+    let ip_header = packet_data.get(l3_start..l3_start + IPV6_HEADER_LEN)?;
     if ip_header[0] >> 4 != 6 {
         return None;
     }
 
-    let protocol_byte = ip_header[6];
-
     let mut src_ip = [0u8; 16];
     src_ip.copy_from_slice(&ip_header[8..24]);
-
     let mut dst_ip = [0u8; 16];
     dst_ip.copy_from_slice(&ip_header[24..40]);
 
-    let payload_len = u16::from_be_bytes([ip_header[4], ip_header[5]]) as u32;
-    let total_len = payload_len + IPV6_HEADER_LEN as u32;
-    let total_len_usize = total_len as usize;
-
-    if packet_data.len() < ETH_HEADER_LEN + total_len_usize || payload_len < 4 {
+    let payload_len = u16::from_be_bytes([ip_header[4], ip_header[5]]) as usize;
+    let total_len = payload_len + IPV6_HEADER_LEN;
+    if packet_data.len() < l3_start + total_len {
         return None;
     }
 
-    let transport_header = &ip_header[IPV6_HEADER_LEN..];
-    let src_port = u16::from_be_bytes([transport_header[0], transport_header[1]]);
-    let dst_port = u16::from_be_bytes([transport_header[2], transport_header[3]]);
-
-    let (tcp_flags, tcp_window_size, header_length, transport_len) = match protocol_byte {
-        6 => {
-            if payload_len < TCP_MIN_HEADER_LEN as u32 {
-                return None;
-            }
-
-            let data_offset = (transport_header[12] >> 4) as u16 * 4;
-            if data_offset < TCP_MIN_HEADER_LEN || payload_len < data_offset as u32 {
-                return None;
-            }
-            let flags = transport_header[13];
-            let window = u16::from_be_bytes([transport_header[14], transport_header[15]]);
-
-            (flags, window, data_offset, payload_len)
-        }
-        17 => {
-            if payload_len < UDP_HEADER_LEN as u32 {
-                return None;
-            }
-            let udp_len = u16::from_be_bytes([transport_header[4], transport_header[5]]) as u32;
-            if udp_len < UDP_HEADER_LEN as u32 || udp_len > payload_len {
-                return None;
-            }
-            (0u8, 0, UDP_HEADER_LEN, udp_len)
-        }
-        _ => return None,
-    };
-
-    let payload_length = transport_len.saturating_sub(header_length as u32);
-    let payload_start = ETH_HEADER_LEN + IPV6_HEADER_LEN + header_length as usize;
-
-    let packet = UserPacket {
-        ip_version: IpVersion::V6,
-        protocol: protocol_byte,
-        tcp_flags,
+    let ext_start = l3_start + IPV6_HEADER_LEN;
+    let (protocol, l4_start, first_fragment) =
+        walk_ipv6_ext_headers(packet_data, ext_start, ip_header[IPV6_NEXT_HEADER_OFFSET])?;
+    let transport_len = payload_len.checked_sub(l4_start - ext_start)?;
+    let l4 = parse_l4(packet_data, l4_start, transport_len, protocol, first_fragment)?;
+    let payload_start = l4_start + l4.header_length as usize;
+    if payload_start > MAX_PAYLOAD_OFFSET {
+        return None;
+    }
+    let packet = user_packet(
+        IpVersion::V6,
+        protocol,
         src_ip,
         dst_ip,
-        src_port,
-        dst_port,
-        packet_length: total_len,
-        payload_length,
-        header_length,
-        tcp_window_size,
+        total_len as u32,
+        &l4,
+        timestamp_us,
+    );
+    Some((packet, payload_start))
+}
+
+fn walk_ipv6_ext_headers(frame: &[u8], ext_start: usize, first: u8) -> Option<(u8, usize, bool)> {
+    let mut next_hdr = first;
+    let mut offset = ext_start;
+    let mut first_fragment = false;
+    for _ in 0..MAX_IPV6_EXT_HEADERS {
+        if !is_ipv6_ext_header(next_hdr) {
+            return Some((next_hdr, offset, first_fragment));
+        }
+        let header = frame.get(offset..offset + 2)?;
+        if next_hdr == IPV6_EXT_FRAGMENT {
+            let fragment_field = read_be_u16(frame, offset + IPV6_FRAGMENT_FIELD_OFFSET)?;
+            if fragment_field & IPV6_FRAGMENT_OFFSET_MASK != 0 {
+                return None;
+            }
+            first_fragment |= fragment_field & IPV6_MORE_FRAGMENTS != 0;
+        }
+        offset += ipv6_ext_header_len(next_hdr, header[1]);
+        next_hdr = header[0];
+        if offset > MAX_PAYLOAD_OFFSET || offset > frame.len() {
+            return None;
+        }
+    }
+    (!is_ipv6_ext_header(next_hdr)).then_some((next_hdr, offset, first_fragment))
+}
+
+fn parse_l4(
+    packet_data: &[u8],
+    l4_start: usize,
+    transport_len: usize,
+    protocol: u8,
+    first_fragment: bool,
+) -> Option<L4Header> {
+    let transport = packet_data.get(l4_start..l4_start + transport_len)?;
+    let src_port = read_be_u16(transport, 0)?;
+    let dst_port = read_be_u16(transport, 2)?;
+    match protocol {
+        PROTO_TCP => {
+            if transport.len() < TCP_MIN_HEADER_LEN as usize {
+                return None;
+            }
+            let data_offset = (transport[12] >> 4) as u16 * 4;
+            if data_offset < TCP_MIN_HEADER_LEN || transport.len() < data_offset as usize {
+                return None;
+            }
+            Some(L4Header {
+                src_port,
+                dst_port,
+                tcp_flags: transport[13],
+                tcp_window_size: read_be_u16(transport, 14)?,
+                header_length: data_offset,
+                transport_len: transport_len as u32,
+            })
+        }
+        PROTO_UDP => {
+            let udp_len = read_be_u16(transport, 4)? as usize;
+            if udp_len < UDP_HEADER_LEN as usize || (udp_len > transport_len && !first_fragment) {
+                return None;
+            }
+            Some(L4Header {
+                src_port,
+                dst_port,
+                tcp_flags: 0,
+                tcp_window_size: 0,
+                header_length: UDP_HEADER_LEN,
+                transport_len: udp_len.min(transport_len) as u32,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn user_packet(
+    ip_version: IpVersion,
+    protocol: u8,
+    src_ip: [u8; 16],
+    dst_ip: [u8; 16],
+    packet_length: u32,
+    l4: &L4Header,
+    timestamp_us: u64,
+) -> UserPacket {
+    UserPacket {
+        ip_version,
+        protocol,
+        tcp_flags: l4.tcp_flags,
+        src_ip,
+        dst_ip,
+        src_port: l4.src_port,
+        dst_port: l4.dst_port,
+        packet_length,
+        payload_length: l4.transport_len.saturating_sub(l4.header_length as u32),
+        header_length: l4.header_length,
+        tcp_window_size: l4.tcp_window_size,
         timestamp_us,
         is_forward: false,
-    };
+    }
+}
 
-    Some((packet, payload_start))
+fn read_be_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    bytes.get(offset..offset + 2).map(|b| u16::from_be_bytes([b[0], b[1]]))
 }
 
 #[cfg(test)]
@@ -198,7 +243,7 @@ mod tests {
         frame[12] = 0x08;
         frame[13] = 0x00;
 
-        let ip_start = ETH_HEADER_LEN;
+        let ip_start = ETHER_HEADER_END;
         frame[ip_start] = 0x40 | ihl_words;
         frame[ip_start + 2..ip_start + 4].copy_from_slice(&total_len.to_be_bytes());
         frame[ip_start + 9] = 6;
@@ -221,7 +266,7 @@ mod tests {
         frame[12] = 0x08;
         frame[13] = 0x00;
 
-        let ip_start = ETH_HEADER_LEN;
+        let ip_start = ETHER_HEADER_END;
         frame[ip_start] = 0x45;
         frame[ip_start + 2..ip_start + 4].copy_from_slice(&total_len.to_be_bytes());
         frame[ip_start + 9] = 17;
@@ -242,7 +287,7 @@ mod tests {
         frame[12] = 0x86;
         frame[13] = 0xdd;
 
-        let ip_start = ETH_HEADER_LEN;
+        let ip_start = ETHER_HEADER_END;
         frame[ip_start] = 0x60;
         frame[ip_start + 4..ip_start + 6].copy_from_slice(&payload_len.to_be_bytes());
         frame[ip_start + 6] = 17;
@@ -261,30 +306,54 @@ mod tests {
         frame
     }
 
+    fn with_vlan_tags(mut frame: Vec<u8>, tpids: &[u16]) -> Vec<u8> {
+        for (i, tpid) in tpids.iter().enumerate().rev() {
+            let tci = 100 + i as u16;
+            let mut tag = [0u8; VLAN_TAG_LEN];
+            tag[..2].copy_from_slice(&tpid.to_be_bytes());
+            tag[2..].copy_from_slice(&tci.to_be_bytes());
+            frame.splice(ETHER_TYPE_OFFSET..ETHER_TYPE_OFFSET, tag);
+        }
+        frame
+    }
+
+    #[test]
+    fn parses_802_1q_tagged_frame() {
+        let frame = with_vlan_tags(ipv4_tcp_frame(5, 44, 5, ETHER_HEADER_END + 44), &[0x8100]);
+        let (packet, payload_start) = parse_packet(&frame).expect("tagged IPv4 TCP packet");
+
+        assert_eq!(packet.src_port, 443);
+        assert_eq!(packet.dst_port, 8443);
+        assert_eq!(
+            payload_start,
+            ETHER_HEADER_END + VLAN_TAG_LEN + IPV4_MIN_HEADER_LEN + TCP_MIN_HEADER_LEN as usize
+        );
+    }
+
     #[test]
     fn rejects_ipv4_header_shorter_than_minimum() {
-        let frame = ipv4_tcp_frame(4, 40, 5, ETH_HEADER_LEN + 40);
+        let frame = ipv4_tcp_frame(4, 40, 5, ETHER_HEADER_END + 40);
 
         assert!(parse_packet(&frame).is_none());
     }
 
     #[test]
     fn rejects_ipv4_total_length_beyond_received_frame() {
-        let frame = ipv4_tcp_frame(5, 64, 5, ETH_HEADER_LEN + 40);
+        let frame = ipv4_tcp_frame(5, 64, 5, ETHER_HEADER_END + 40);
 
         assert!(parse_packet(&frame).is_none());
     }
 
     #[test]
     fn rejects_tcp_data_offset_shorter_than_minimum() {
-        let frame = ipv4_tcp_frame(5, 40, 4, ETH_HEADER_LEN + 40);
+        let frame = ipv4_tcp_frame(5, 40, 4, ETHER_HEADER_END + 40);
 
         assert!(parse_packet(&frame).is_none());
     }
 
     #[test]
     fn parses_valid_ipv4_tcp_frame() {
-        let frame = ipv4_tcp_frame(5, 44, 5, ETH_HEADER_LEN + 44);
+        let frame = ipv4_tcp_frame(5, 44, 5, ETHER_HEADER_END + 44);
         let (packet, payload_start) = parse_packet(&frame).expect("valid IPv4 TCP packet");
 
         assert_eq!(packet.ip_version, IpVersion::V4);
@@ -295,33 +364,33 @@ mod tests {
         assert_eq!(packet.payload_length, 4);
         assert_eq!(
             payload_start,
-            ETH_HEADER_LEN + IPV4_MIN_HEADER_LEN + TCP_MIN_HEADER_LEN as usize
+            ETHER_HEADER_END + IPV4_MIN_HEADER_LEN + TCP_MIN_HEADER_LEN as usize
         );
     }
 
     #[test]
     fn parses_ipv4_udp_payload_from_udp_length() {
-        let frame = ipv4_udp_frame(40, 12, ETH_HEADER_LEN + 40);
+        let frame = ipv4_udp_frame(40, 12, ETHER_HEADER_END + 40);
         let (packet, payload_start) = parse_packet(&frame).expect("valid IPv4 UDP packet");
 
         assert_eq!(packet.protocol, 17);
         assert_eq!(packet.payload_length, 4);
         assert_eq!(
             payload_start,
-            ETH_HEADER_LEN + IPV4_MIN_HEADER_LEN + UDP_HEADER_LEN as usize
+            ETHER_HEADER_END + IPV4_MIN_HEADER_LEN + UDP_HEADER_LEN as usize
         );
     }
 
     #[test]
     fn rejects_ipv4_udp_length_beyond_ip_payload() {
-        let frame = ipv4_udp_frame(32, 20, ETH_HEADER_LEN + 32);
+        let frame = ipv4_udp_frame(32, 20, ETHER_HEADER_END + 32);
 
         assert!(parse_packet(&frame).is_none());
     }
 
     #[test]
     fn parses_ipv6_udp_payload_from_udp_length() {
-        let frame = ipv6_udp_frame(20, 12, ETH_HEADER_LEN + IPV6_HEADER_LEN + 20);
+        let frame = ipv6_udp_frame(20, 12, ETHER_HEADER_END + IPV6_HEADER_LEN + 20);
         let (packet, payload_start) = parse_packet(&frame).expect("valid IPv6 UDP packet");
 
         assert_eq!(packet.ip_version, IpVersion::V6);
@@ -329,14 +398,52 @@ mod tests {
         assert_eq!(packet.payload_length, 4);
         assert_eq!(
             payload_start,
-            ETH_HEADER_LEN + IPV6_HEADER_LEN + UDP_HEADER_LEN as usize
+            ETHER_HEADER_END + IPV6_HEADER_LEN + UDP_HEADER_LEN as usize
         );
     }
 
     #[test]
     fn rejects_ipv6_udp_length_beyond_payload() {
-        let frame = ipv6_udp_frame(12, 20, ETH_HEADER_LEN + IPV6_HEADER_LEN + 12);
+        let frame = ipv6_udp_frame(12, 20, ETHER_HEADER_END + IPV6_HEADER_LEN + 12);
 
         assert!(parse_packet(&frame).is_none());
+    }
+
+    fn ipv6_frame(first: u8, ext: &[u8], l4: &[u8]) -> Vec<u8> {
+        let mut frame = ipv6_udp_frame(0, 0, ETHER_HEADER_END + IPV6_HEADER_LEN);
+        let ip_start = ETHER_HEADER_END;
+        frame[ip_start + 4..ip_start + 6].copy_from_slice(&((ext.len() + l4.len()) as u16).to_be_bytes());
+        frame[ip_start + 6] = first;
+        frame.extend_from_slice(ext);
+        frame.extend_from_slice(l4);
+        frame
+    }
+
+    fn ext_header(next: u8, len_units: u8) -> Vec<u8> {
+        let mut header = vec![0u8; 8 * (len_units as usize + 1)];
+        header[0] = next;
+        header[1] = len_units;
+        header
+    }
+
+    fn tcp_header() -> Vec<u8> {
+        let mut tcp = vec![0u8; 20];
+        tcp[..2].copy_from_slice(&40000u16.to_be_bytes());
+        tcp[2..4].copy_from_slice(&22u16.to_be_bytes());
+        tcp[12] = 5 << 4;
+        tcp[13] = 0x02;
+        tcp
+    }
+
+    #[test]
+    fn walks_ipv6_extension_headers_to_tcp() {
+        let ext = [ext_header(60, 0), ext_header(43, 1), ext_header(6, 0)].concat();
+        let frame = ipv6_frame(0, &ext, &tcp_header());
+        let (packet, payload_start) = parse_packet(&frame).expect("IPv6 TCP behind extension headers");
+
+        assert_eq!(packet.protocol, 6);
+        assert_eq!(packet.dst_port, 22);
+        assert_eq!(packet.tcp_flags, 0x02);
+        assert_eq!(payload_start, ETHER_HEADER_END + IPV6_HEADER_LEN + ext.len() + 20);
     }
 }
