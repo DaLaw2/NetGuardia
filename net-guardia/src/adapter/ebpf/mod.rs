@@ -2,6 +2,7 @@ pub mod access_control;
 pub mod dns_blacklist;
 pub mod drop_monitor;
 pub mod geo_block;
+pub mod prefix_aggregate;
 pub mod protocol_filter;
 pub mod rate_limit;
 pub mod xsk_manager;

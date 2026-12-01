@@ -107,6 +107,10 @@ traceable! {
         #[error("Invalid country code: {code}")]
         InvalidCountryCode { code: String } => tracing::Level::WARN,
 
+        #[no_source]
+        #[error("Geo blocking needs {required} {family} prefixes but the map holds at most {max}")]
+        GeoCapacityExceeded { family: String, required: usize, max: usize } => tracing::Level::WARN,
+
         #[error("Invalid GeoIP CIDR literal '{cidr}': {err}")]
         InvalidGeoIpCidr { cidr: String } => tracing::Level::ERROR,
 

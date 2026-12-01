@@ -1,23 +1,28 @@
 use std::collections::{HashMap as StdHashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use aya::Ebpf;
 use aya::maps::MapData;
 use aya::maps::lpm_trie::{Key, LpmTrie};
+use aya::{Ebpf, Pod};
 use ipnetwork::IpNetwork;
+use macros::log;
 use maxminddb::Reader;
+use net_guardia_abi::define::setting::MAX_GEO_ENTRIES;
 use parking_lot::RwLock;
 use serde::Deserialize;
 
+use crate::adapter::ebpf::prefix_aggregate::{aggregate, aggregate_ranges, prefix_range};
 use crate::common::error::Error;
 use crate::common::error::io::IOError;
 use crate::domain::common::config::AppConfig;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
 
+/// Per-country prefixes in host byte order, already aggregated within each country.
 struct GeoIndex {
-    v4: StdHashMap<String, Vec<(u32, u32)>>,
+    v4: StdHashMap<String, Vec<(u128, u32)>>,
     v6: StdHashMap<String, Vec<(u128, u32)>>,
 }
 
@@ -30,6 +35,36 @@ struct GeoCountryRecord<'a> {
 #[derive(Default, Deserialize)]
 struct GeoCountry<'a> {
     iso_code: Option<&'a str>,
+}
+
+type CountryRanges = StdHashMap<String, Vec<(u128, u128)>>;
+
+/// The entries of one LPM trie, keyed by `(data, prefix_len)` exactly as stored in the map.
+trait PrefixTable<K> {
+    fn entries(&self) -> Result<HashSet<(K, u32)>, Error>;
+    fn insert(&mut self, entry: (K, u32)) -> Result<(), Error>;
+    fn remove(&mut self, entry: (K, u32)) -> Result<(), Error>;
+}
+
+impl<K: Pod + Eq + Hash> PrefixTable<K> for LpmTrie<MapData, K, u8> {
+    fn entries(&self) -> Result<HashSet<(K, u32)>, Error> {
+        let mut entries = HashSet::new();
+        for key in self.keys() {
+            let key = key.map_err(EbpfError::MapOperationError)?;
+            entries.insert((key.data(), key.prefix_len()));
+        }
+        Ok(entries)
+    }
+
+    fn insert(&mut self, (data, prefix_len): (K, u32)) -> Result<(), Error> {
+        LpmTrie::insert(self, &Key::new(prefix_len, data), &1u8, 0).map_err(EbpfError::MapOperationError)?;
+        Ok(())
+    }
+
+    fn remove(&mut self, (data, prefix_len): (K, u32)) -> Result<(), Error> {
+        LpmTrie::remove(self, &Key::new(prefix_len, data)).map_err(EbpfError::MapOperationError)?;
+        Ok(())
+    }
 }
 
 pub struct GeoBlock {
@@ -89,50 +124,10 @@ impl GeoBlock {
     }
 
     fn build_index(reader: &Reader<Vec<u8>>) -> Result<GeoIndex, Error> {
-        let mut v4: StdHashMap<String, Vec<(u32, u32)>> = StdHashMap::new();
-        let mut v6: StdHashMap<String, Vec<(u128, u32)>> = StdHashMap::new();
-
-        let ipv4_all = parse_geoip_network("0.0.0.0/0")?;
-        if let Ok(iter) = reader.within(ipv4_all, Default::default()) {
-            for result in iter {
-                let Ok(lookup) = result else { continue };
-                let Ok(network) = lookup.network() else { continue };
-                let Ok(Some(record)) = lookup.decode::<GeoCountryRecord>() else {
-                    continue;
-                };
-                let Some(code) = record.country.iso_code else {
-                    continue;
-                };
-                let code = code.to_uppercase();
-
-                if let IpNetwork::V4(v4_net) = network {
-                    let ip_be = u32::from(v4_net.ip()).to_be();
-                    v4.entry(code).or_default().push((ip_be, v4_net.prefix() as u32));
-                }
-            }
-        }
-
-        let ipv6_all = parse_geoip_network("::/0")?;
-        if let Ok(iter) = reader.within(ipv6_all, Default::default()) {
-            for result in iter {
-                let Ok(lookup) = result else { continue };
-                let Ok(network) = lookup.network() else { continue };
-                let Ok(Some(record)) = lookup.decode::<GeoCountryRecord>() else {
-                    continue;
-                };
-                let Some(code) = record.country.iso_code else {
-                    continue;
-                };
-                let code = code.to_uppercase();
-
-                if let IpNetwork::V6(v6_net) = network {
-                    let ip_be = u128::from(v6_net.ip()).to_be();
-                    v6.entry(code).or_default().push((ip_be, v6_net.prefix() as u32));
-                }
-            }
-        }
-
-        Ok(GeoIndex { v4, v6 })
+        Ok(GeoIndex {
+            v4: aggregate_countries(collect_country_ranges(reader, "0.0.0.0/0", 32)?, 32),
+            v6: aggregate_countries(collect_country_ranges(reader, "::/0", 128)?, 128),
+        })
     }
 
     pub fn get_blocked_countries(&self) -> Vec<String> {
@@ -171,24 +166,19 @@ impl GeoBlock {
             }
         }
 
-        let mut v4_entries: HashSet<(u32, u32)> = HashSet::new();
-        let mut v6_entries: HashSet<(u128, u32)> = HashSet::new();
-
-        if !countries.is_empty() {
+        let (v4_entries, v6_entries) = if countries.is_empty() {
+            (HashSet::new(), HashSet::new())
+        } else {
             let index = self.index()?;
-            for code in countries {
-                if let Some(prefixes) = index.v4.get(code) {
-                    for &entry in prefixes {
-                        v4_entries.insert(entry);
-                    }
-                }
-                if let Some(prefixes) = index.v6.get(code) {
-                    for &entry in prefixes {
-                        v6_entries.insert(entry);
-                    }
-                }
-            }
-        }
+            let v4 = union_prefixes(&index.v4, countries, 32);
+            let v6 = union_prefixes(&index.v6, countries, 128);
+            (
+                v4.into_iter()
+                    .filter_map(|(network, len)| u32::try_from(network).ok().map(|ip| (ip.to_be(), len)))
+                    .collect(),
+                v6.into_iter().map(|(network, len)| (network.to_be(), len)).collect(),
+            )
+        };
 
         let mut v4_guard = self.geo_block_v4.write();
         let mut v6_guard = self.geo_block_v6.write();
@@ -197,49 +187,131 @@ impl GeoBlock {
             _ => Err(EbpfError::NotLoaded)?,
         };
 
-        let mut count = 0u64;
-        for &(ip_be, prefix_len) in &v4_entries {
-            let key = Key::new(prefix_len, ip_be);
-            if v4_trie.insert(&key, &1u8, 0).is_ok() {
-                count += 1;
+        replace_geo_prefixes(v4_trie, v6_trie, &v4_entries, &v6_entries, MAX_GEO_ENTRIES as usize)
+    }
+}
+
+/// Collects the networks of one address family under `cidr` per country. Iterating `::/0` also
+/// yields the IPv4 subtree as IPv4 networks; those are skipped because the IPv4 pass covers them.
+fn collect_country_ranges(reader: &Reader<Vec<u8>>, cidr: &str, bits: u32) -> Result<CountryRanges, Error> {
+    let mut ranges = CountryRanges::new();
+    let Ok(iter) = reader.within(parse_geoip_network(cidr)?, Default::default()) else {
+        return Ok(ranges);
+    };
+    for result in iter {
+        let Ok(lookup) = result else { continue };
+        let Ok(network) = lookup.network() else { continue };
+        let Ok(Some(record)) = lookup.decode::<GeoCountryRecord>() else {
+            continue;
+        };
+        let Some(code) = record.country.iso_code else {
+            continue;
+        };
+        let range = match network {
+            IpNetwork::V4(net) if bits == 32 => {
+                prefix_range(u128::from(u32::from(net.ip())), u32::from(net.prefix()), bits)
             }
-        }
-        for &(ip_be, prefix_len) in &v6_entries {
-            let key = Key::new(prefix_len, ip_be);
-            if v6_trie.insert(&key, &1u8, 0).is_ok() {
-                count += 1;
-            }
-        }
-
-        Self::remove_stale_v4(v4_trie, &v4_entries);
-        Self::remove_stale_v6(v6_trie, &v6_entries);
-
-        Ok(count)
+            IpNetwork::V6(net) if bits == 128 => prefix_range(u128::from(net.ip()), u32::from(net.prefix()), bits),
+            _ => continue,
+        };
+        push_range(&mut ranges, code, range);
     }
+    Ok(ranges)
+}
 
-    fn remove_stale_v4(trie: &mut LpmTrie<MapData, u32, u8>, desired: &HashSet<(u32, u32)>) {
-        let stale: Vec<Key<u32>> = trie
-            .iter()
-            .filter_map(|entry| entry.ok())
-            .map(|(key, _)| key)
-            .filter(|key| !desired.contains(&(key.data(), key.prefix_len())))
-            .collect();
-        for key in stale {
-            let _ = trie.remove(&key);
-        }
+/// Appends `range` to the country's ranges, extending the last one when they touch. The GeoIP
+/// tree is walked in address order, so this keeps the index close to its aggregated size while
+/// it is built instead of holding every raw network.
+fn push_range(ranges: &mut CountryRanges, code: &str, range: (u128, u128)) {
+    let entry = ranges.entry(code.to_uppercase()).or_default();
+    match entry.last_mut() {
+        Some(last) if last.1 != u128::MAX && last.1 + 1 == range.0 => last.1 = range.1,
+        _ => entry.push(range),
     }
+}
 
-    fn remove_stale_v6(trie: &mut LpmTrie<MapData, u128, u8>, desired: &HashSet<(u128, u32)>) {
-        let stale: Vec<Key<u128>> = trie
-            .iter()
-            .filter_map(|entry| entry.ok())
-            .map(|(key, _)| key)
-            .filter(|key| !desired.contains(&(key.data(), key.prefix_len())))
-            .collect();
-        for key in stale {
-            let _ = trie.remove(&key);
-        }
+fn aggregate_countries(ranges: CountryRanges, bits: u32) -> StdHashMap<String, Vec<(u128, u32)>> {
+    ranges
+        .into_iter()
+        .map(|(code, ranges)| (code, aggregate_ranges(ranges, bits)))
+        .collect()
+}
+
+fn union_prefixes(
+    index: &StdHashMap<String, Vec<(u128, u32)>>,
+    countries: &HashSet<String>,
+    bits: u32,
+) -> Vec<(u128, u32)> {
+    let selected = countries.iter().filter_map(|code| index.get(code)).flatten().copied();
+    aggregate(selected, bits)
+}
+
+/// Replaces the contents of both tries with the desired entries. The capacity of both families is
+/// checked before either map is touched; stale entries are removed before new ones are inserted so
+/// a changed country set never needs more room than its final size. On failure both maps are put
+/// back to their previous contents.
+fn replace_geo_prefixes<V4, V6>(
+    v4: &mut impl PrefixTable<V4>,
+    v6: &mut impl PrefixTable<V6>,
+    desired_v4: &HashSet<(V4, u32)>,
+    desired_v6: &HashSet<(V6, u32)>,
+    capacity: usize,
+) -> Result<u64, Error>
+where
+    V4: Copy + Eq + Hash,
+    V6: Copy + Eq + Hash,
+{
+    ensure_capacity("IPv4", desired_v4.len(), capacity)?;
+    ensure_capacity("IPv6", desired_v6.len(), capacity)?;
+
+    let previous_v4 = replace_entries(v4, desired_v4)?;
+    if let Err(err) = replace_entries(v6, desired_v6) {
+        restore_entries(v4, &previous_v4);
+        return Err(err);
     }
+    Ok((desired_v4.len() + desired_v6.len()) as u64)
+}
+
+fn ensure_capacity(family: &str, required: usize, capacity: usize) -> Result<(), Error> {
+    if required > capacity {
+        Err(EbpfError::GeoCapacityExceeded(family, required, capacity))?;
+    }
+    Ok(())
+}
+
+fn replace_entries<K: Copy + Eq + Hash>(
+    table: &mut impl PrefixTable<K>,
+    desired: &HashSet<(K, u32)>,
+) -> Result<HashSet<(K, u32)>, Error> {
+    let previous = table.entries()?;
+    if let Err(err) = apply_diff(table, &previous, desired) {
+        restore_entries(table, &previous);
+        return Err(err);
+    }
+    Ok(previous)
+}
+
+fn restore_entries<K: Copy + Eq + Hash>(table: &mut impl PrefixTable<K>, previous: &HashSet<(K, u32)>) {
+    let result = table
+        .entries()
+        .and_then(|current| apply_diff(table, &current, previous));
+    if let Err(err) = result {
+        log!(EbpfError::RollbackFailed(err));
+    }
+}
+
+fn apply_diff<K: Copy + Eq + Hash>(
+    table: &mut impl PrefixTable<K>,
+    current: &HashSet<(K, u32)>,
+    desired: &HashSet<(K, u32)>,
+) -> Result<(), Error> {
+    for &entry in current.difference(desired) {
+        table.remove(entry)?;
+    }
+    for &entry in desired.difference(current) {
+        table.insert(entry)?;
+    }
+    Ok(())
 }
 
 fn parse_geoip_network(cidr: &str) -> Result<IpNetwork, Error> {
