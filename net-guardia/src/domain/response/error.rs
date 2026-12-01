@@ -7,6 +7,10 @@ traceable! {
         CapReached { max_cap: u32 } => tracing::Level::WARN,
 
         #[no_source]
+        #[error("Invalid TTL: {ttl_secs}s exceeds maximum of {max_secs}s")]
+        InvalidTtl { ttl_secs: u64, max_secs: u64 } => tracing::Level::WARN,
+
+        #[no_source]
         #[error("Invalid TTL: {ttl_secs}s is too large to schedule safely")]
         TtlTooLarge { ttl_secs: u64 } => tracing::Level::WARN,
 

@@ -121,7 +121,9 @@ impl SoarEngine {
             .ttl_secs
             .unwrap_or_else(|| self.matcher.config.load().soar.default_block_ttl_secs);
 
-        let max_cap = self.matcher.config.load().soar.max_auto_block_cap;
+        let soar_cfg = self.matcher.config.load().soar.clone();
+        within_max_ttl(ttl_secs, soar_cfg.max_ttl_secs)?;
+        let max_cap = soar_cfg.max_auto_block_cap;
         loop {
             let current_count = self.matcher.active_block_count.load(Ordering::SeqCst);
             if current_count >= max_cap {
@@ -182,6 +184,7 @@ impl SoarEngine {
             .params
             .ttl_secs
             .unwrap_or(soar_defaults.default_rate_limit_ttl_secs);
+        within_max_ttl(ttl_secs, soar_defaults.max_ttl_secs)?;
 
         owner
             .adjust(factor, ttl_secs, event.source_ip.clone(), event.attack_type.clone())
@@ -388,4 +391,22 @@ async fn unblock_ip_blocking(access_control: Arc<dyn AccessControlPort>, ip: Str
     spawn_blocking(move || access_control.unblock_ip(&ip))
         .await
         .map_err(|e| SoarError::ActionFailed("unblock_ip", e))?
+}
+
+fn within_max_ttl(ttl_secs: u64, max_secs: u64) -> Result<(), Error> {
+    if ttl_secs > max_secs {
+        Err(SoarError::InvalidTtl(ttl_secs, max_secs))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_above_current_max_is_rejected() {
+        assert!(within_max_ttl(60, 60).is_ok());
+        assert!(within_max_ttl(61, 60).is_err());
+    }
 }
