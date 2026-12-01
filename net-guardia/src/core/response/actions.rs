@@ -1,4 +1,3 @@
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -11,7 +10,7 @@ use crate::common::error::codec::CodecError;
 use crate::core::common::enforce_mode_handler::ENFORCE_LEVEL_ENFORCE;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::common::event::{DetectionDiagnostic, ThreatDetectedEvent};
-use crate::domain::common::notification::AlertPayload;
+use crate::domain::notification::alert::{AlertChannel, AlertRequest};
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
 use crate::domain::response::outcome::FallbackOutcome;
@@ -26,16 +25,20 @@ impl SoarEngine {
     }
 
     pub async fn execute_playbook(&self, playbook: &Playbook, event: &ThreatDetectedEvent) -> Result<(), Error> {
-        if self.is_cooldown_active(playbook.id, &event.source_ip, playbook.cooldown_secs) {
-            log!(SoarLog::CooldownActive(playbook.name.clone(), event.source_ip.clone()));
-            return Ok(());
-        }
-
         if self.matcher.admin_whitelist.load().contains(&event.source_ip) {
             log!(SoarLog::WhitelistSkipped(
                 event.source_ip.clone(),
                 playbook.name.clone()
             ));
+            return Ok(());
+        }
+
+        if self
+            .matcher
+            .try_claim_cooldown(playbook.id, &event.source_ip, playbook.cooldown_secs)
+            .is_none()
+        {
+            log!(SoarLog::CooldownActive(playbook.name.clone(), event.source_ip.clone()));
             return Ok(());
         }
 
@@ -58,8 +61,6 @@ impl SoarEngine {
                 ));
             }
         }
-
-        self.record_cooldown(playbook.id, &event.source_ip);
 
         let actions_json = serde_json::to_string(&action_results).map_err(CodecError::SerializeFailed)?;
         self.db
@@ -102,9 +103,9 @@ impl SoarEngine {
                 }
                 self.action_adjust_rate_limit(action, event).await
             }
-            ActionType::SendTelegram => self.action_send_telegram(event).await,
-            ActionType::SendEmail => self.action_send_email(event).await,
-            ActionType::Webhook => self.action_webhook(action, event).await,
+            ActionType::SendTelegram => self.dispatch_alert(AlertChannel::Telegram, event),
+            ActionType::SendEmail => self.dispatch_alert(AlertChannel::Email, event),
+            ActionType::Webhook => self.action_webhook(action, event),
             ActionType::Log => self.action_log(action, event),
         }
     }
@@ -193,107 +194,24 @@ impl SoarEngine {
             .await
     }
 
-    async fn action_send_telegram(&self, event: &ThreatDetectedEvent) -> Result<String, Error> {
-        if let Some(notifier) = &self.alert_notifier {
-            let country = if let Some(geoip) = &self.geoip {
-                if let Ok(ip_addr) = event.source_ip.parse::<IpAddr>() {
-                    geoip.lookup(ip_addr).await.and_then(|loc| loc.country)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let repeat_tag = if event.is_repeat_offender { " [REPEAT]" } else { "" };
-            let payload = AlertPayload {
-                source_ip: event.source_ip.clone(),
-                dest_ip: event.dest_ip.clone(),
-                country,
-                threat_type: event.attack_type.clone(),
-                confidence: event.confidence,
-                action_description: format!(
-                    "SOAR auto-response triggered (hits: {}{})",
-                    event.flow_count, repeat_tag,
-                ),
-                timestamp: Utc::now().timestamp(),
-            };
-            notifier.send_alert(&payload).await?;
-            Ok("Telegram notification sent".to_string())
-        } else {
-            log!(SoarLog::TelegramNotConfigured);
-            Ok("Telegram not configured, skipped".to_string())
-        }
-    }
-
-    async fn action_send_email(&self, event: &ThreatDetectedEvent) -> Result<String, Error> {
-        let smtp_cfg = self.matcher.config.load().notification.smtp.clone();
-        match self
-            .email_sender_factory
-            .build_smtp_sender(&smtp_cfg, self.secrets.as_deref())
-            .await?
-        {
-            Some(smtp) => {
-                let subject = format!(
-                    "[NetGuardia] Threat Alert: {} from {}",
-                    event.attack_type, event.source_ip
-                );
-                let body = format!(
-                    "<h2>Threat Detected</h2>\
-                     <p><b>Source IP:</b> {}</p>\
-                     <p><b>Threat Type:</b> {}</p>\
-                     <p><b>Confidence:</b> {:.1}%</p>\
-                     <p><b>Time:</b> {}</p>",
-                    event.source_ip,
-                    event.attack_type,
-                    event.confidence * 100.0,
-                    Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
-                );
-                if !smtp_cfg.recipient.is_empty() {
-                    let recipient = smtp_cfg.recipient;
-                    spawn_blocking(move || smtp.send(&recipient, &subject, &body))
-                        .await
-                        .map_err(|e| SoarError::ActionFailed("send_email", e))??;
-                    Ok("Email alert sent".to_string())
-                } else {
-                    Ok("No SMTP recipient configured, skipped".to_string())
-                }
-            }
-            None => Ok("SMTP not configured, skipped".to_string()),
-        }
-    }
-
-    async fn action_webhook(&self, action: &PlaybookAction, event: &ThreatDetectedEvent) -> Result<String, Error> {
-        let url_str = action
+    fn action_webhook(&self, action: &PlaybookAction, event: &ThreatDetectedEvent) -> Result<String, Error> {
+        let url = action
             .params
             .url
-            .as_deref()
+            .clone()
             .ok_or_else(|| SoarError::WebhookMissingParam("url"))?;
-
         let timeout_secs = action
             .params
             .timeout_secs
             .unwrap_or_else(|| self.matcher.config.load().soar.default_webhook_timeout_secs);
+        self.dispatch_alert(AlertChannel::Webhook { url, timeout_secs }, event)
+    }
 
-        let payload = serde_json::json!({
-            "source_ip": event.source_ip,
-            "dest_ip": event.dest_ip,
-            "attack_type": event.attack_type,
-            "confidence": event.confidence,
-            "flow_count": event.flow_count,
-            "packet_rate": event.packet_rate,
-            "protocol": event.protocol,
-            "geoip_country": event.geoip_country,
-            "is_repeat_offender": event.is_repeat_offender,
-            "detection_sources": &event.sources,
-            "timestamp": Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-        });
-
-        let status = self.webhook_sender.post_json(url_str, timeout_secs, &payload).await?;
-        if (200..300).contains(&status) {
-            Ok(format!("Webhook sent to {} (status {})", url_str, status))
-        } else {
-            Err(SoarError::WebhookHttpStatus(status))?
-        }
+    fn dispatch_alert(&self, channel: AlertChannel, event: &ThreatDetectedEvent) -> Result<String, Error> {
+        let channel_name = channel.name();
+        self.alert_dispatch
+            .dispatch(AlertRequest::new(channel, event.clone()))?;
+        Ok(format!("{channel_name} alert queued for delivery"))
     }
 
     fn action_log(&self, action: &PlaybookAction, event: &ThreatDetectedEvent) -> Result<String, Error> {
@@ -319,14 +237,23 @@ impl SoarEngine {
             return Ok(FallbackOutcome::WhitelistSkipped);
         }
         let fallback_cfg = self.matcher.config.load().soar.clone();
-        if self.is_cooldown_active(
+        if event.confidence < fallback_cfg.fallback_min_confidence {
+            log!(SoarLog::FallbackBelowConfidence(
+                event.source_ip.clone(),
+                event.attack_type.clone(),
+                event.confidence,
+                fallback_cfg.fallback_min_confidence,
+            ));
+            return Ok(FallbackOutcome::BelowConfidence);
+        }
+        let Some(claimed_at) = self.matcher.try_claim_cooldown(
             FALLBACK_PLAYBOOK_ID,
             &event.source_ip,
             fallback_cfg.fallback_cooldown_secs,
-        ) {
+        ) else {
             log!(SoarLog::CooldownActive("fallback".to_string(), event.source_ip.clone()));
             return Ok(FallbackOutcome::CooldownSkipped);
-        }
+        };
         let fake_action = PlaybookAction {
             action_order: 1,
             action_type: ActionType::BlockIp,
@@ -342,9 +269,10 @@ impl SoarEngine {
             Err(e) => serde_json::json!({"action": "block_ip", "status": "error", "message": e.to_string()}),
         };
         let outcome = if block_result.is_ok() {
-            self.record_cooldown(FALLBACK_PLAYBOOK_ID, &event.source_ip);
             FallbackOutcome::Blocked
         } else {
+            self.matcher
+                .release_cooldown(FALLBACK_PLAYBOOK_ID, &event.source_ip, claimed_at);
             FallbackOutcome::BlockFailed
         };
         let actions_json = serde_json::to_string(&[result_json]).map_err(CodecError::SerializeFailed)?;

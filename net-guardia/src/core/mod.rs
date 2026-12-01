@@ -4,5 +4,6 @@ pub mod data_plane;
 pub mod detection;
 pub mod identity;
 pub mod inference;
+pub mod notification;
 pub mod reporting;
 pub mod response;

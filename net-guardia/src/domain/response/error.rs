@@ -34,10 +34,6 @@ traceable! {
         WebhookUnsupportedScheme { scheme: String } => tracing::Level::WARN,
 
         #[no_source]
-        #[error("Webhook returned non-success HTTP status: {status}")]
-        WebhookHttpStatus { status: u16 } => tracing::Level::WARN,
-
-        #[no_source]
         #[error("Manual unblock failed: block rule {id} not found")]
         UnblockRuleNotFound { id: i64 } => tracing::Level::WARN,
 

@@ -18,6 +18,8 @@ use crate::interface::response::notification::{AlertNotifier, AlertNotifierFacto
 use crate::interface::system::config_repo::ConfigRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 
+const MAX_RETRY_AFTER_SECS: u64 = 30;
+
 pub struct TelegramAdapter {
     client: Client,
     notif: Arc<dyn ConfigRepo + Send + Sync>,
@@ -78,10 +80,7 @@ impl TelegramAdapter {
 
     fn check_rate_limit(&self) -> bool {
         let max_messages = self.rate_limit_max_messages();
-        if max_messages == 0 {
-            return false;
-        }
-        let window_secs = self.rate_limit_window_secs().max(1);
+        let window_secs = self.rate_limit_window_secs();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
@@ -153,7 +152,7 @@ impl TelegramAdapter {
                 let body = response_body(resp).await?;
                 let retry_after = telegram_retry_after(&body)?;
 
-                if attempt < max_retries {
+                if should_retry_rate_limited(attempt, max_retries, retry_after) {
                     attempt += 1;
                     log!(NotificationLog::TelegramRateLimitedRetry(
                         retry_after,
@@ -217,6 +216,10 @@ async fn response_body(resp: reqwest::Response) -> Result<String, Error> {
         .await
         .map_err(|err| NotificationError::TelegramRequestFailed(err.without_url()))?;
     Ok(body)
+}
+
+fn should_retry_rate_limited(attempt: u32, max_retries: u32, retry_after_secs: u64) -> bool {
+    attempt < max_retries && retry_after_secs <= MAX_RETRY_AFTER_SECS
 }
 
 fn telegram_retry_after(body: &str) -> Result<u64, NotificationError> {
@@ -293,6 +296,13 @@ impl AlertNotifierFactory for TelegramAdapterFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limited_retry_respects_attempts_and_back_off_cap() {
+        assert!(should_retry_rate_limited(0, 2, MAX_RETRY_AFTER_SECS));
+        assert!(!should_retry_rate_limited(2, 2, 1));
+        assert!(!should_retry_rate_limited(0, 2, MAX_RETRY_AFTER_SECS + 1));
+    }
 
     #[test]
     fn retry_after_reads_telegram_parameter() {

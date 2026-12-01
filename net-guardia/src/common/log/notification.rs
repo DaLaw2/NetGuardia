@@ -14,5 +14,17 @@ loggable! {
 
         #[error("Telegram rate limit reached ({max_messages} per {window_secs}s), dropping alert for IP {source_ip}")]
         TelegramLocalRateLimitDropped { max_messages: u32, window_secs: u32, source_ip: String } => tracing::Level::WARN,
+
+        #[error("Alert delivery worker started (concurrency {concurrency})")]
+        AlertDeliveryStarted { concurrency: usize } => tracing::Level::INFO,
+
+        #[error("Alert delivery worker stopped: dispatch channel closed")]
+        AlertDeliveryStopped => tracing::Level::INFO,
+
+        #[error("{channel} alert for {source_ip} delivered: {outcome}")]
+        AlertDelivered { channel: String, source_ip: String, outcome: String } => tracing::Level::INFO,
+
+        #[error("{channel} alert for {source_ip} failed: {error}")]
+        AlertDeliveryFailed { channel: String, source_ip: String, error: String } => tracing::Level::WARN,
     }
 }
