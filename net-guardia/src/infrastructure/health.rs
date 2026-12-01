@@ -1,4 +1,5 @@
 use std::env::consts;
+use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,7 @@ use tokio::task::JoinHandle;
 use tokio::time::interval;
 
 use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::common::log::health::Health;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::system::health::{
@@ -34,9 +36,7 @@ impl SystemHealth {
         let (broadcast_tx, _) = broadcast::channel(cfg.health.broadcast_channel_capacity.max(1));
         let ingress_interface = cfg.ebpf.ingress_ifname.clone();
         let egress_interface = cfg.ebpf.egress_ifname.clone();
-        let system = System::new_all();
-        let networks = Networks::new_with_refreshed_list();
-        let components = Components::new_with_refreshed_list();
+        let (system, networks, components) = open_probes().map_err(SystemError::HealthProbeInitFailed)?;
         let initial = Self::collect_metrics(
             &system,
             &networks,
@@ -69,9 +69,13 @@ impl SystemHealth {
         let cached_disk = self.cached_disk.clone();
 
         let handle = tokio::spawn(async move {
-            let mut system = System::new_all();
-            let mut networks = Networks::new_with_refreshed_list();
-            let mut components = Components::new_with_refreshed_list();
+            let (mut system, mut networks, mut components) = match open_probes() {
+                Ok(probes) => probes,
+                Err(e) => {
+                    log!(SystemError::HealthProbeInitFailed(e));
+                    return;
+                }
+            };
             let mut interval_timer = interval(monitoring_interval);
             let mut disk_refresh_counter: u32 = 0;
             const DISK_REFRESH_EVERY: u32 = 6;
@@ -129,7 +133,7 @@ impl SystemHealth {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let boot_time = System::boot_time();
+        let boot_time = System::boot_time().unwrap_or(0);
         let uptime_seconds = timestamp.saturating_sub(boot_time);
 
         let system_info = Self::collect_system_info(system);
@@ -146,16 +150,14 @@ impl SystemHealth {
 
         let network_stats = Self::collect_configured_network_stats(networks, ingress_interface, egress_interface);
 
-        let load_average = System::load_average();
-        let load_average = if load_average.one != 0.0 || load_average.five != 0.0 || load_average.fifteen != 0.0 {
-            Some(LoadAverage {
-                one_minute: load_average.one,
-                five_minute: load_average.five,
-                fifteen_minute: load_average.fifteen,
-            })
-        } else {
-            None
-        };
+        let load_average = System::load_average()
+            .ok()
+            .filter(|load| load.one != 0.0 || load.five != 0.0 || load.fifteen != 0.0)
+            .map(|load| LoadAverage {
+                one_minute: load.one,
+                five_minute: load.five,
+                fifteen_minute: load.fifteen,
+            });
 
         let temperature = components
             .iter()
@@ -181,9 +183,9 @@ impl SystemHealth {
 
     fn collect_system_info(system: &System) -> SystemInfo {
         SystemInfo {
-            kernel_version: System::kernel_version(),
-            os_name: System::name(),
-            os_version: System::os_version(),
+            kernel_version: System::kernel_version().ok(),
+            os_name: System::name().ok(),
+            os_version: System::os_version().ok(),
             architecture: consts::ARCH.to_string(),
             total_processes: system.processes().len(),
         }
@@ -195,7 +197,7 @@ impl SystemHealth {
         let cpu_usage = if cpus.is_empty() {
             0.0
         } else {
-            cpus.iter().map(|cpu| cpu.cpu_usage()).sum::<f32>() / cpus.len() as f32
+            cpus.iter().map(|cpu| cpu.usage()).sum::<f32>() / cpus.len() as f32
         };
 
         let cores: Vec<CpuCoreInfo> = cpus
@@ -203,7 +205,7 @@ impl SystemHealth {
             .enumerate()
             .map(|(index, cpu)| CpuCoreInfo {
                 core_id: index,
-                usage_percent: cpu.cpu_usage(),
+                usage_percent: cpu.usage(),
                 frequency: cpu.frequency(),
             })
             .collect();
@@ -234,7 +236,7 @@ impl SystemHealth {
         egress_interface: &str,
     ) -> ConfiguredNetworkStats {
         let create_network_stats = |interface_name: &str| -> Option<NetworkStats> {
-            networks.get(interface_name).map(|network| NetworkStats {
+            networks.get(OsStr::new(interface_name)).map(|network| NetworkStats {
                 interface: interface_name.to_string(),
                 bytes_received: network.total_received(),
                 bytes_transmitted: network.total_transmitted(),
@@ -342,8 +344,8 @@ impl SystemHealth {
     }
 
     fn probe_disk_usage() -> Option<(f32, f64)> {
-        let disks = Disks::new_with_refreshed_list();
-        for disk in disks.list() {
+        let disks = Disks::new_with_refreshed_list().ok()?;
+        for disk in disks.iter() {
             let mount = disk.mount_point().to_string_lossy();
             if mount == "/" || mount.starts_with("/opt") {
                 let total = disk.total_space() as f64;
@@ -357,6 +359,14 @@ impl SystemHealth {
         }
         None
     }
+}
+
+fn open_probes() -> Result<(System, Networks, Components), sysinfo::Error> {
+    Ok((
+        System::new_all()?,
+        Networks::new_with_refreshed_list()?,
+        Components::new_with_refreshed_list()?,
+    ))
 }
 
 fn usage_percent(used: u64, total: u64) -> f32 {
