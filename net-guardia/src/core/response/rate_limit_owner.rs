@@ -6,10 +6,10 @@ use macros::log;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task;
 
-use crate::common::error::Error;
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
+use crate::interface::error::Error;
 
 const RATE_KEYS: [&str; 4] = ["packet_rate", "syn_rate", "udp_rate", "dns_rate"];
 

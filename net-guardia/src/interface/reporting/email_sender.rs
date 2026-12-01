@@ -1,5 +1,5 @@
-use crate::common::error::Error;
 use crate::domain::common::config::notification::SmtpConfig;
+use crate::interface::error::Error;
 use crate::interface::system::secret_store::SecretStorePort;
 
 pub trait EmailSender: Send + Sync {

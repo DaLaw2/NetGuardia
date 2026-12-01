@@ -15,13 +15,13 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::adapter::http::middleware::extractor::AuthClaims;
+use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_promotion::{PromoteError, PromoteGate, StagedModelPromotion, validate_and_promote};
 use crate::core::inference::runner::Inference;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::constants::PERMISSION_USERS_ADMIN;
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::model_files::{MANIFEST_FILENAME, MODELS_DIR, STAGING_SUBDIR};
-use crate::infrastructure::model_promotion_deps::ModelPromotionDeps;
 use crate::interface::system::audit::AuditRepo;
 
 const FIELD_BUNDLE: &str = "bundle";

@@ -5,11 +5,11 @@ use net_guardia_abi::model::http_method::HttpMethod;
 use serde::Deserialize;
 
 use crate::adapter::http::helpers::{bad_request, internal_error};
-use crate::common::error::Error;
 use crate::core::data_plane::dns_filter_service::DnsFilterService;
 use crate::core::data_plane::http_filter_service::HttpFilterService;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::ip_version::IpVersion;
+use crate::interface::error::Error;
 
 pub fn initialize() -> Scope {
     web::scope("/filter").service(http_scope()).service(dns_scope())

@@ -10,6 +10,7 @@ use crate::adapter::http::detection::model_upload::{
     UploadCaps, UploadSummary, cleanup_staging_dir, ingest_multipart, structured_error_response,
 };
 use crate::adapter::http::middleware::extractor::AuthClaims;
+use crate::core::inference::model_promotion::ModelPromotionDeps;
 use crate::core::inference::model_promotion::{
     ModelValidationReport, PromoteError, StagedModelValidation, validate_staged_model,
 };
@@ -21,7 +22,6 @@ use crate::domain::detection::manifest::{
     PREPROCESSING_TYPES, REQUIRED_MANIFEST_SECTIONS, RUNTIME_ADAPTERS, STAGE_INPUT_SOURCES, STAGE_KINDS,
 };
 use crate::domain::detection::model_files::{MODELS_DIR, STAGING_SUBDIR};
-use crate::infrastructure::model_promotion_deps::ModelPromotionDeps;
 
 const VALIDATE_REQUIRED_PERMISSION: &str = PERMISSION_USERS_ADMIN;
 

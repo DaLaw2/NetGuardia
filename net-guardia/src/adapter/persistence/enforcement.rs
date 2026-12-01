@@ -7,12 +7,12 @@ use rusqlite::params;
 use rusqlite::types::Type;
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::interface::data_plane::enforcement::DnsEnforcementPort;
 use crate::interface::data_plane::enforcement::GeoEnforcementPort;
 use crate::interface::data_plane::enforcement::HttpFilterEnforcementPort;
 use crate::interface::data_plane::enforcement::RateLimitWritePort;
+use crate::interface::error::Error;
 
 impl Database {
     pub async fn set_rate_limits(&self, values: &[(String, u64)]) -> Result<(), Error> {

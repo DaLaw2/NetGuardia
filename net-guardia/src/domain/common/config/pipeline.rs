@@ -1,6 +1,5 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 
 pub const VALID_PIPELINE_STAGES: &[&str] = &["access_control", "rate_limit", "service", "dns"];
@@ -17,12 +16,12 @@ pub struct PipelineConfig {
 }
 
 impl PipelineConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         validate_stage_list(&self.ingress)
     }
 }
 
-pub fn normalize_pipeline_stages(raw: &str) -> Result<Vec<String>, Error> {
+pub fn normalize_pipeline_stages(raw: &str) -> Result<Vec<String>, SystemError> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -37,14 +36,14 @@ pub fn normalize_pipeline_stages(raw: &str) -> Result<Vec<String>, Error> {
         .collect()
 }
 
-fn validate_stage_list(stages: &[String]) -> Result<(), Error> {
+fn validate_stage_list(stages: &[String]) -> Result<(), SystemError> {
     for stage in stages {
         validate_stage(stage)?;
     }
     Ok(())
 }
 
-fn validate_stage(stage: &str) -> Result<(), Error> {
+fn validate_stage(stage: &str) -> Result<(), SystemError> {
     if !stage.is_empty() && VALID_PIPELINE_STAGES.contains(&stage) {
         return Ok(());
     }

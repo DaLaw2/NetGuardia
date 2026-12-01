@@ -306,3 +306,31 @@ fn prefix_mask_u32(prefix: u8) -> u32 {
 fn prefix_mask_u128(prefix: u8) -> u128 {
     if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) }
 }
+
+#[derive(Clone)]
+pub struct CreateConditionInput {
+    pub condition_type: String,
+    pub operator: String,
+    pub value: String,
+    pub value2: Option<String>,
+}
+
+impl CreateConditionInput {
+    pub fn new(
+        condition_type: String,
+        operator: Option<String>,
+        value: String,
+        value2: Option<String>,
+    ) -> Result<Self, SoarError> {
+        let operator = match operator {
+            Some(operator) => operator,
+            None => condition_type.parse::<ConditionType>()?.default_operator().to_string(),
+        };
+        Ok(Self {
+            condition_type,
+            operator,
+            value,
+            value2,
+        })
+    }
+}

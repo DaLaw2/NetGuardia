@@ -14,7 +14,6 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
 use crate::adapter::ebpf::EbpfServices;
-use crate::common::error::Error;
 use crate::common::log::system::SystemLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::system::health::EbpfHealth;
@@ -22,6 +21,7 @@ use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
 use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime};
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
+use crate::interface::error::Error;
 
 struct EbpfBuild {
     ingress: Ebpf,

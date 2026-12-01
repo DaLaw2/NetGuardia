@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "telegram")]
@@ -43,7 +43,7 @@ pub struct NotificationConfig {
 }
 
 impl NotificationConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.dispatch_queue_capacity > 0, "notification.dispatch_queue_capacity")?;
         require_config_field(self.dispatch_concurrency > 0, "notification.dispatch_concurrency")?;
         self.telegram.validate()?;
@@ -52,7 +52,7 @@ impl NotificationConfig {
 }
 
 impl TelegramConfig {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), SystemError> {
         require_config_field(
             self.rate_limit_max_messages > 0,
             "notification.telegram.rate_limit_max_messages",
@@ -65,7 +65,7 @@ impl TelegramConfig {
 }
 
 impl SmtpConfig {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.port > 0, "notification.smtp.port")
     }
 }

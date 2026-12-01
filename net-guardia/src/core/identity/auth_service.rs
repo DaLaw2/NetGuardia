@@ -3,11 +3,11 @@ use std::sync::Arc;
 use macros::log;
 use serde::Serialize;
 
-use crate::common::error::Error;
 use crate::core::identity::user_service::role_from_group_names;
 use crate::domain::identity::auth::{GROUP_ADMIN, GROUP_VIEWER, ROLE_ADMIN, ROLE_VIEWER};
 use crate::domain::identity::error::{AuthError, LoginError, RegisterError};
 use crate::domain::identity::validation::{validate_password, validate_username};
+use crate::interface::error::Error;
 use crate::interface::identity::auth_repo::IdentityAuthRepo;
 use crate::interface::identity::password_hasher::PasswordHasher;
 
@@ -158,10 +158,10 @@ mod tests {
     use super::*;
     use crate::adapter::identity::password_hasher::Argon2PasswordHasher;
     use crate::adapter::persistence::Database;
-    use crate::common::error::Error;
     use crate::common::error::database::DatabaseError;
     use crate::domain::identity::auth::{GROUP_ADMIN, GROUP_VIEWER, ROLE_ADMIN, ROLE_VIEWER};
     use crate::domain::identity::user::{GroupMemberView, UserGroupView, UserView, UserWithGroupsView};
+    use crate::interface::error::Error;
     use crate::interface::identity::auth_repo::{IdentityAuthRepo, LoginAttemptRepo, UserGroupRepo, UserRepo};
     use crate::interface::identity::password_hasher::PasswordHasher;
 

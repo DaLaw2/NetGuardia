@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use macros::{log, traceable};
@@ -17,6 +18,13 @@ use crate::interface::detection::model_runtime::ModelRuntimeLoader;
 use crate::interface::system::audit::AuditRepo;
 
 const AUDIT_ACTION_MODEL_SWAP: &str = "model_swap";
+
+pub struct ModelPromotionDeps {
+    pub model_runtime_loader: Arc<dyn ModelRuntimeLoader>,
+    pub model_artifact_resolver: Arc<dyn ModelArtifactResolver>,
+    pub model_config_loader: Arc<dyn ModelConfigLoader>,
+    pub promotion_store: Arc<dyn ModelPromotionStore>,
+}
 
 #[derive(Default)]
 pub struct PromoteGate {
@@ -291,9 +299,9 @@ mod tests {
 
     use super::*;
     use crate::adapter::model_promotion_store::FsModelPromotionStore;
-    use crate::common::error::Error;
     use crate::common::error::database::DatabaseError;
     use crate::domain::common::audit::AuditLogEntry;
+    use crate::interface::error::Error;
 
     struct FailingAuditRepo;
 

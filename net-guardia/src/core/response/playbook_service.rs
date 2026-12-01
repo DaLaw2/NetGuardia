@@ -1,11 +1,11 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use crate::common::error::Error;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::response::error::SoarError;
 use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::error::Error;
 use crate::interface::response::playbook_data::{
     ActiveBlockView, CreatePlaybookInput, ExecutionView, PlaybookView, UpdatePlaybookInput,
 };

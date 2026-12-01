@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use arc_swap::ArcSwap;
 use macros::log;
 
-use crate::common::error::Error;
 use crate::common::log::audit::AuditLog;
 use crate::common::log::system::SystemLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::system::EnforceMode;
+use crate::interface::error::Error;
 use crate::interface::system::audit::AuditRepo;
 use crate::interface::system::config_repo::ConfigRepo;
 

@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use macros::log;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::common::system::rate_limit_settings::RateLimitSettings;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::enforcement::RateLimitWritePort;
 use crate::interface::data_plane::rate_limit_api::RateLimitPort;
+use crate::interface::error::Error;
 
 const PACKET_RATE_KEY: &str = "packet_rate";
 const SYN_RATE_KEY: &str = "syn_rate";

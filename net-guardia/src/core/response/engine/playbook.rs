@@ -4,13 +4,13 @@ use std::sync::atomic::Ordering;
 
 use macros::log;
 
-use crate::common::error::Error;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::detection::attack_type::canonical_from_str;
 use crate::domain::response::condition::{ConditionType, PlaybookCondition, is_valid_operator};
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
+use crate::interface::error::Error;
 
 impl SoarEngine {
     pub async fn reload_cache(&self) -> Result<(), Error> {

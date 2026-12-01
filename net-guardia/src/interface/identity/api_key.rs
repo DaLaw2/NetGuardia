@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 
-use crate::common::error::Error;
 use crate::domain::identity::auth::Claims;
 use crate::domain::identity::user::ApiKeyView;
+use crate::interface::error::Error;
 
 #[async_trait]
 pub trait ApiKeyRepo: Send + Sync {

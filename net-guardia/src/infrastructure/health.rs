@@ -10,7 +10,6 @@ use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::interval;
 
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::common::log::health::Health;
 use crate::domain::common::config::AppConfig;
@@ -18,6 +17,7 @@ use crate::domain::common::system::health::{
     ConfiguredNetworkStats, CpuCoreInfo, CpuDetails, EbpfHealth, LoadAverage, MemoryUsage, NetworkStats,
     SystemHealthMetrics, SystemHealthStatus, SystemInfo,
 };
+use crate::interface::error::Error;
 use crate::interface::system::health_query::HealthQuery;
 
 pub struct SystemHealth {

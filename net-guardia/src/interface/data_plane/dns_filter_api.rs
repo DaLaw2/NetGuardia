@@ -1,4 +1,4 @@
-use crate::common::error::Error;
+use crate::interface::error::Error;
 
 pub trait DnsFilterPort: Send + Sync {
     fn list_domains(&self) -> Vec<String>;

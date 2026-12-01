@@ -5,11 +5,11 @@ use futures_util::stream;
 use macros::log;
 use tokio::task::spawn_blocking;
 
-use crate::common::error::Error;
 use crate::core::response::engine::SoarEngine;
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
 use crate::interface::data_plane::access_control::AccessControlPort;
+use crate::interface::error::Error;
 use crate::interface::response::soar::SoarControlRepo;
 
 const TTL_UNBLOCK_CONCURRENCY: usize = 16;

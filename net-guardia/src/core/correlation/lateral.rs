@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use macros::log;
 
-use crate::common::utils::ip_address::is_internal_ip;
 use crate::core::correlation::correlation_cleanup::capped_cleanup;
 use crate::domain::common::config::correlation::CorrelationDetectorParams;
 use crate::domain::common::event::{DetectionEvent, DetectionSource};
+use crate::domain::data_plane::ip_classify::is_internal_ip;
 use crate::domain::detection::attack_type::CanonicalAttackType;
 use crate::domain::detection::flow_observation::FlowObservation;
 use crate::domain::detection::log::DetectionLog;
@@ -116,7 +116,7 @@ impl LateralMovementDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::utils::ip_address::is_internal_ip;
+    use crate::domain::data_plane::ip_classify::is_internal_ip;
 
     #[test]
     fn test_internal_ip_detection() {

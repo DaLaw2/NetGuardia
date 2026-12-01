@@ -1,11 +1,11 @@
 use macros::log;
 
-use crate::common::error::Error;
 use crate::core::response::engine::SoarEngine;
 use crate::core::response::rate_limit_owner::RestoreOutcome;
 use crate::domain::common::event::ThreatDetectedEvent;
 use crate::domain::response::log::SoarLog;
 use crate::domain::response::outcome::ThreatHandleOutcome;
+use crate::interface::error::Error;
 
 impl SoarEngine {
     pub fn handle_concurrency(&self) -> usize {

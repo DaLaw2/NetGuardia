@@ -18,12 +18,12 @@ use macros::log;
 use rusqlite::{self, Connection, params};
 use sha2::Sha256;
 
-use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
 use crate::common::error::crypto::CryptoError;
 use crate::common::error::database::DatabaseError;
 use crate::common::log::crypto::CryptoLog;
 use crate::domain::identity::auth::{ADMIN_PERMISSIONS, GROUP_ADMIN, GROUP_VIEWER, VIEWER_PERMISSIONS};
+use crate::interface::error::Error;
 
 impl From<rusqlite::Error> for DatabaseError {
     fn from(e: rusqlite::Error) -> Self {

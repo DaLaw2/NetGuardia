@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "http")]
@@ -19,7 +19,7 @@ pub struct HttpServerConfig {
 }
 
 impl HttpServerConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.port > 0, "http_server.port")?;
         require_config_field(self.session_expiry_hours > 0, "http_server.session_expiry_hours")?;
         require_config_field(

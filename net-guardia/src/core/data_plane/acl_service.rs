@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use macros::log;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::error::EbpfError;
@@ -14,6 +13,7 @@ use crate::interface::data_plane::access_control_admin::AccessControlAdminPort;
 use crate::interface::data_plane::acl::AclRepo;
 use crate::interface::data_plane::enforcement::GeoEnforcementPort;
 use crate::interface::data_plane::geo_block_api::GeoBlockPort;
+use crate::interface::error::Error;
 
 pub struct AclService {
     acl_repo: Arc<dyn AclRepo>,

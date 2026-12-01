@@ -16,7 +16,6 @@ pub mod system;
 
 use std::collections::HashMap;
 
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::acl::AclConfig;
 use crate::domain::common::config::correlation::CorrelationConfig;
@@ -34,7 +33,7 @@ use crate::domain::common::config::system::SystemConfig;
 
 pub type ConfigValues = HashMap<String, String>;
 
-pub fn require_config_field(ok: bool, field: &str) -> Result<(), Error> {
+pub fn require_config_field(ok: bool, field: &str) -> Result<(), SystemError> {
     if ok {
         Ok(())
     } else {
@@ -78,7 +77,7 @@ impl AppConfig {
         }
     }
 
-    pub fn from_config_values(values: &ConfigValues) -> Result<Self, Error> {
+    pub fn from_config_values(values: &ConfigValues) -> Result<Self, SystemError> {
         SystemConfig::validate_config_values(values)?;
         let mut cfg = Self::defaults();
         cfg.apply_config_values(values);
@@ -138,7 +137,7 @@ impl AppConfig {
         values
     }
 
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         self.correlation.validate()?;
         self.detection.validate()?;
         self.ebpf.validate()?;

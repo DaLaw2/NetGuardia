@@ -8,11 +8,11 @@ use macros::log;
 use net_guardia_abi::model::dns_suffix::DnsSuffix;
 use parking_lot::Mutex;
 
-use crate::common::error::Error;
 use crate::common::log::data_plane::DataPlaneLog;
 use crate::domain::data_plane::dns_blacklist::{blacklist_key, domain_from_key};
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
+use crate::interface::error::Error;
 
 const MAP_NAME: &str = "DNS_BLACKLIST";
 const LISTED: u8 = 1;

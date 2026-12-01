@@ -3,9 +3,9 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tokio::task::spawn_blocking;
 
-use crate::common::error::Error;
 use crate::common::error::notification::NotificationError;
 use crate::domain::common::config::AppConfig;
+use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::{EmailSender, EmailSenderFactory};
 use crate::interface::response::notification::AlertNotifierFactory;
 use crate::interface::system::config_repo::ConfigRepo;

@@ -2,8 +2,8 @@ use actix_web::{HttpResponse, Scope, web};
 
 use crate::adapter::http::helpers::internal_error;
 use crate::adapter::http::middleware::extractor::AuthClaims;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
+use crate::interface::error::Error;
 use crate::interface::system::audit::AuditRepo;
 
 pub fn initialize() -> Scope {

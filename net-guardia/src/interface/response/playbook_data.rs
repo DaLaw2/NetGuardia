@@ -1,7 +1,6 @@
 use serde::Serialize;
 
-use crate::domain::response::condition::ConditionType;
-use crate::domain::response::error::SoarError;
+use crate::domain::response::condition::CreateConditionInput;
 
 #[derive(Clone)]
 pub struct UpdatePlaybookInput {
@@ -18,34 +17,6 @@ pub struct ActionInput {
     pub action_order: i64,
     pub action_type: String,
     pub params_json: String,
-}
-
-#[derive(Clone)]
-pub struct CreateConditionInput {
-    pub condition_type: String,
-    pub operator: String,
-    pub value: String,
-    pub value2: Option<String>,
-}
-
-impl CreateConditionInput {
-    pub fn new(
-        condition_type: String,
-        operator: Option<String>,
-        value: String,
-        value2: Option<String>,
-    ) -> Result<Self, SoarError> {
-        let operator = match operator {
-            Some(operator) => operator,
-            None => condition_type.parse::<ConditionType>()?.default_operator().to_string(),
-        };
-        Ok(Self {
-            condition_type,
-            operator,
-            value,
-            value2,
-        })
-    }
 }
 
 #[derive(Clone)]

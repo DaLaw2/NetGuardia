@@ -21,15 +21,15 @@ use xsk_rs::config::{BindFlags, FrameSize, Interface, LibxdpFlags, QueueSize, So
 use xsk_rs::{CompQueue, FillQueue, FrameDesc, RxQueue, Socket, TxQueue, Umem};
 
 use crate::adapter::ebpf::frame_mirror::FrameMirror;
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
-use crate::common::utils::packet_parser::parse_packet_at;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
 use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
+use crate::domain::data_plane::packet_parser::parse_packet_at;
 use crate::interface::data_plane::packet_sink::PacketSink;
+use crate::interface::error::Error;
 
 struct BufferPool {
     buffers: Vec<Vec<u8>>,

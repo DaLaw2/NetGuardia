@@ -1,6 +1,6 @@
 use macros::config_settings;
 
-use crate::common::error::Error;
+use crate::common::error::system::SystemError;
 use crate::domain::common::config::require_config_field;
 
 #[config_settings(section = "ml")]
@@ -23,7 +23,7 @@ pub struct FlowConfig {
 }
 
 impl FlowConfig {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), SystemError> {
         require_config_field(self.max_packets_per_direction > 0, "ml.flow.max_packets_per_direction")?;
         require_config_field(self.max_periods > 0, "ml.flow.max_periods")?;
         require_config_field(self.idle_threshold_us > 0, "ml.flow.idle_threshold_us")?;

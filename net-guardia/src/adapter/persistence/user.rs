@@ -5,12 +5,12 @@ use async_trait::async_trait;
 use rusqlite::{Error as RusqliteError, params};
 
 use super::Database;
-use crate::common::error::Error;
 use crate::common::error::database::DatabaseError;
 use crate::domain::identity::auth::{GROUP_ADMIN, GROUP_VIEWER, LOGIN_LOCKOUT_SECS, LOGIN_MAX_FAILURES, ROLE_ADMIN};
 use crate::domain::identity::user::{
     GroupMemberView, UserGroupMembership, UserGroupView, UserView, UserWithGroupsView,
 };
+use crate::interface::error::Error;
 use crate::interface::identity::auth_repo::{LoginAttemptRepo, UserGroupRepo, UserRepo};
 
 fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserView> {

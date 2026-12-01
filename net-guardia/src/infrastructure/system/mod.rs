@@ -11,7 +11,6 @@ use tokio::sync::mpsc::Sender;
 use tokio::time::sleep;
 
 use crate::adapter::persistence::Database;
-use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::common::log::system::SystemLog;
 use crate::core::common::config_loader::{load_app_config, seed_config_defaults};
@@ -19,6 +18,7 @@ use crate::infrastructure::logger::Logger;
 use crate::infrastructure::startup::{self, SystemRuntime};
 use crate::infrastructure::system::lifecycle::Lifecycle;
 use crate::infrastructure::system::setup::{is_setup_complete, run_setup_wizard, seed_initial_data};
+use crate::interface::error::Error;
 use crate::interface::system::system_control::SystemCommandPort;
 
 mod lifecycle;

@@ -8,13 +8,13 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::task::{JoinSet, spawn_blocking};
 
-use crate::common::error::Error;
 use crate::common::error::notification::NotificationError;
 use crate::common::log::notification::NotificationLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::notification::alert::{AlertChannel, AlertRequest};
 use crate::domain::notification::format::{email_message, telegram_payload, webhook_payload};
 use crate::interface::detection::geo_lookup::GeoLookup;
+use crate::interface::error::Error;
 use crate::interface::reporting::email_sender::EmailSenderFactory;
 use crate::interface::response::alert_dispatch::AlertDispatchPort;
 use crate::interface::response::notification::AlertNotifier;

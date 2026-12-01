@@ -4,11 +4,11 @@ use actix_web::{HttpResponse, Responder, Scope, web};
 use serde::Deserialize;
 
 use crate::adapter::http::helpers::{bad_request, conflict, internal_error, ok_or_error};
-use crate::common::error::Error;
 use crate::core::data_plane::acl_service::AclService;
 use crate::domain::data_plane::direction::FlowDirection;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::list_type::ListType;
+use crate::interface::error::Error;
 
 #[derive(Deserialize)]
 struct CountryCodesRequest {
