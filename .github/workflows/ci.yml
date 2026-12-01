@@ -54,9 +54,11 @@ jobs:
         with:
           components: clippy
 
+      # Pinned in {ingress,egress}-ebpf/rust-toolchain.toml; bpf-linker must embed the same LLVM major.
       - name: Install Rust nightly toolchain (for eBPF)
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-11-25
           components: rust-src
 
       # Ensure stable is the default so cargo check/test/clippy use stable.
@@ -75,7 +77,7 @@ jobs:
 
       - name: Install bpf-linker
         run: |
-          cargo binstall bpf-linker --no-confirm --force
+          cargo binstall bpf-linker@0.13.0 --no-confirm --force
           ls -la "$HOME/.cargo/bin/bpf-linker"
         timeout-minutes: 45
 

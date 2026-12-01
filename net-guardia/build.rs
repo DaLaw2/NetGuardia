@@ -76,7 +76,9 @@ fn build_ebpf_package(package_name: &str, target_subdir: &str) {
             &target,
         ]);
 
-        cmd.env("CARGO_CFG_BPF_TARGET_ARCH", arch);
+        // aya's build scripts derive `--cfg bpf_target_arch` from this. Setting
+        // CARGO_CFG_BPF_TARGET_ARCH instead makes them assume the cfg was already passed.
+        cmd.env("AYA_BPF_TARGET_ARCH", arch);
         let linker_env_bpfel = "CARGO_TARGET_BPFEL_UNKNOWN_NONE_LINKER";
         let linker_env_bpfeb = "CARGO_TARGET_BPFEB_UNKNOWN_NONE_LINKER";
         cmd.env(linker_env_bpfel, bpf_linker_str);

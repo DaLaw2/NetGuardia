@@ -7,6 +7,9 @@ traceable! {
         #[error("Failed to initialize eBPF logger")]
         LoggerInitFailed => tracing::Level::ERROR,
 
+        #[error("Failed to register the eBPF log map with the runtime")]
+        LoggerRegisterFailed => tracing::Level::ERROR,
+
         #[error("eBPF object not found")]
         EbpfNotFound => tracing::Level::ERROR,
 
@@ -34,6 +37,10 @@ traceable! {
 
         #[error("Failed to configure AF_XDP")]
         AfXdpSetFailed => tracing::Level::ERROR,
+
+        #[no_source]
+        #[error("Interface name {ifname} contains a NUL byte")]
+        InvalidInterfaceName { ifname: String } => tracing::Level::ERROR,
 
         #[no_source]
         #[error("Failed to remove limit on locked memory, ret is: {ret}")]

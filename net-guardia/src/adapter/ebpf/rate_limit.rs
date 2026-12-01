@@ -35,7 +35,7 @@ impl RateLimitConfig {
     fn set_at(&self, index: u32, value: u64) -> Result<(), Error> {
         let mut guard = self.config_map.lock();
         let map = guard.as_mut().ok_or(EbpfError::NotLoaded)?;
-        map.set(index, value, 0).map_err(EbpfError::MapOperationError)?;
+        map.set(index, &value, 0).map_err(EbpfError::MapOperationError)?;
         Ok(())
     }
 
