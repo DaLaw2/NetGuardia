@@ -13,6 +13,7 @@ use net_guardia_abi::define::drop_reason::*;
 use net_guardia_abi::define::pipeline::*;
 use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use net_guardia_abi::ebpf::parsing;
+use net_guardia_abi::ebpf::parsing::HeaderChain;
 use net_guardia_abi::model::drop_event::DropEvent;
 use net_guardia_abi::model::ip_address::IpVersion;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
@@ -33,7 +34,9 @@ static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 #[xdp]
 pub fn net_guardia(ctx: XdpContext) -> u32 {
     unsafe {
-        packet_intake(&ctx);
+        if packet_intake(&ctx) {
+            return xdp_action::XDP_DROP;
+        }
         let _ = PROGRAM_ARRAY.tail_call(&ctx, STAGE_TRANSMISSION);
         xdp_action::XDP_PASS
     }
@@ -61,24 +64,34 @@ fn emit_drop_event(pkt: &ParsedPacket, reason: u8) {
     }
 }
 
+/// Returns `true` when the frame must be dropped because its header chain hides the L4 header
+/// from every port and payload check. Parsed frames continue down the stage chain.
 #[inline(always)]
-unsafe fn packet_intake(ctx: &XdpContext) {
+unsafe fn packet_intake(ctx: &XdpContext) -> bool {
     let Some(ptr) = PARSED_PACKET.get_ptr_mut(0) else {
-        return;
+        return false;
     };
-    if unsafe { parsing::parse_packet(ctx.data(), ctx.data_end(), ptr).is_some() } {
-        unsafe {
-            (*ptr).timestamp_ns = bpf_ktime_get_ns();
+    match unsafe { parsing::parse_packet(ctx.data(), ctx.data_end(), ptr) } {
+        Some(HeaderChain::Complete) => {
+            unsafe {
+                (*ptr).timestamp_ns = bpf_ktime_get_ns();
+            }
+            chain_next(ctx, STAGE_ENTRY);
         }
-        chain_next(ctx, STAGE_ENTRY);
-    } else {
-        // Unparsed frames go straight to `transmission`, which must not see the previous
-        // frame's L4 fields.
-        unsafe {
-            (*ptr).protocol = 0;
-            (*ptr).payload_offset = 0;
+        Some(HeaderChain::Truncated) => {
+            emit_drop_event(unsafe { &*ptr }, DROP_REASON_HEADER_CHAIN);
+            return true;
+        }
+        None => {
+            // Unparsed frames go straight to `transmission`, which must not see the previous
+            // frame's L4 fields.
+            unsafe {
+                (*ptr).protocol = 0;
+                (*ptr).payload_offset = 0;
+            }
         }
     }
+    false
 }
 
 #[xdp]

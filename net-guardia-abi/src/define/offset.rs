@@ -15,9 +15,11 @@ pub const ETHER_TYPE_QINQ: u16 = 0x88A8;
 pub const VLAN_TAG_LEN: usize = 4;
 /// Single 802.1Q tag or a QinQ (802.1ad + 802.1Q) stack.
 pub const MAX_VLAN_TAGS: usize = 2;
-/// Upper bound for `ParsedPacket::payload_offset`: two VLAN tags, a 60-byte IPv4 header and a
-/// 60-byte TCP header, rounded up.
-pub const MAX_PAYLOAD_OFFSET: usize = 256;
+/// Upper bound for `ParsedPacket::payload_offset`. IPv4 needs at most 142 bytes (two VLAN tags,
+/// 60-byte IPv4 and TCP headers); the rest leaves room for IPv6 extension headers. A frame whose
+/// payload would start later is reported as a truncated header chain and dropped, so payload
+/// checks (DNS, HTTP) cannot be skipped by padding the chain.
+pub const MAX_PAYLOAD_OFFSET: usize = 511;
 
 pub const IPV4_HEADER_LEN: usize = size_of::<Ipv4Hdr>();
 pub const IPV6_HEADER_LEN: usize = size_of::<Ipv6Hdr>();

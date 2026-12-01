@@ -11,6 +11,7 @@ const DNS_QDCOUNT_OFFSET: usize = 4;
 const DNS_RESPONSE_FLAG: u8 = 0x80;
 /// Keeps payload offsets provably bounded for the verifier; covers [`MAX_PAYLOAD_OFFSET`].
 const PAYLOAD_OFFSET_MASK: usize = 0x1ff;
+const _: () = assert!(MAX_PAYLOAD_OFFSET <= PAYLOAD_OFFSET_MASK);
 
 /// Working memory for [`encode_query_name`]; the XDP programs keep it in a per-CPU map.
 #[repr(C)]
@@ -128,5 +129,27 @@ mod tests {
         let mut frame = dns_query_frame(b"\x04evil\x03com\x00", 0x01);
         frame.truncate(frame.len() - 8);
         assert!(encode_frame(&frame).is_none());
+    }
+
+    #[test]
+    fn query_behind_ipv6_extension_headers_is_encoded() {
+        let ipv4 = dns_query_frame(b"\x04evil\x03com\x00", 0x01);
+        let udp = &ipv4[14 + 20..];
+        // Hop-by-Hop (8 bytes) -> Destination Options (16 bytes) -> UDP.
+        let mut ext = std::vec![60, 0, 0, 0, 0, 0, 0, 0, 17, 1];
+        ext.resize(8 + 16, 0);
+
+        let mut frame = std::vec![0u8; 12];
+        frame.extend_from_slice(&[0x86, 0xdd, 0x60, 0, 0, 0]);
+        frame.extend_from_slice(&((ext.len() + udp.len()) as u16).to_be_bytes());
+        frame.extend_from_slice(&[0, 64]);
+        frame.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        frame.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x53]);
+        frame.extend_from_slice(&ext);
+        frame.extend_from_slice(udp);
+
+        let (suffix, bits) = encode_frame(&frame).expect("query");
+        assert_eq!(bits, 9 * 8);
+        assert_eq!(&suffix.data[..9], b"\x03com\x04evil");
     }
 }

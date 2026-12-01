@@ -6,3 +6,4 @@ pub const DROP_REASON_RATE_LIMIT_DNS: u8 = 5;
 pub const DROP_REASON_PROTOCOL_FILTER: u8 = 6;
 pub const DROP_REASON_GEO_BLOCK: u8 = 7;
 pub const DROP_REASON_DNS_BLACKLIST: u8 = 8;
+pub const DROP_REASON_HEADER_CHAIN: u8 = 9;

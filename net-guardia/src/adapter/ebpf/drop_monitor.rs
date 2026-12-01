@@ -27,6 +27,7 @@ pub struct DropCountersAtomic {
     protocol_filter: AtomicU64,
     dns_blacklist: AtomicU64,
     geo_block: AtomicU64,
+    header_chain: AtomicU64,
 }
 
 impl DropCountersAtomic {
@@ -39,6 +40,7 @@ impl DropCountersAtomic {
         let protocol_filter = self.protocol_filter.load(Ordering::Relaxed);
         let dns_blacklist = self.dns_blacklist.load(Ordering::Relaxed);
         let geo_block = self.geo_block.load(Ordering::Relaxed);
+        let header_chain = self.header_chain.load(Ordering::Relaxed);
         let total = acl_blacklist
             + rate_limit_pkt
             + rate_limit_syn
@@ -46,7 +48,8 @@ impl DropCountersAtomic {
             + rate_limit_dns
             + protocol_filter
             + dns_blacklist
-            + geo_block;
+            + geo_block
+            + header_chain;
         DropCounters {
             acl_blacklist,
             rate_limit_pkt,
@@ -56,6 +59,7 @@ impl DropCountersAtomic {
             protocol_filter,
             dns_blacklist,
             geo_block,
+            header_chain,
             total,
         }
     }
@@ -89,6 +93,7 @@ impl DropMonitor {
             DROP_REASON_PROTOCOL_FILTER => Some(&self.counters.protocol_filter),
             DROP_REASON_DNS_BLACKLIST => Some(&self.counters.dns_blacklist),
             DROP_REASON_GEO_BLOCK => Some(&self.counters.geo_block),
+            DROP_REASON_HEADER_CHAIN => Some(&self.counters.header_chain),
             _ => None,
         }
     }
@@ -170,6 +175,7 @@ fn reason_to_str(reason: u8) -> &'static str {
         DROP_REASON_PROTOCOL_FILTER => "protocol_filter",
         DROP_REASON_DNS_BLACKLIST => "dns_blacklist",
         DROP_REASON_GEO_BLOCK => "geo_block",
+        DROP_REASON_HEADER_CHAIN => "header_chain",
         _ => "unknown",
     }
 }

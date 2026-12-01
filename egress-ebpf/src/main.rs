@@ -9,9 +9,10 @@ use aya_ebpf::maps::{PerCpuArray, RingBuf, XskMap};
 use aya_ebpf::programs::XdpContext;
 #[allow(unused_imports)]
 use aya_log_ebpf::info;
-use net_guardia_abi::define::drop_reason::DROP_REASON_DNS_BLACKLIST;
+use net_guardia_abi::define::drop_reason::{DROP_REASON_DNS_BLACKLIST, DROP_REASON_HEADER_CHAIN};
 use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use net_guardia_abi::ebpf::parsing;
+use net_guardia_abi::ebpf::parsing::HeaderChain;
 use net_guardia_abi::model::drop_event::DropEvent;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
@@ -26,7 +27,7 @@ static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
 
 #[xdp]
 pub fn net_guardia(ctx: XdpContext) -> u32 {
-    if is_blacklisted_dns_query(&ctx) {
+    if is_dropped(&ctx) {
         return xdp_action::XDP_DROP;
     }
     // An XSK socket only accepts frames from the hardware queue it is bound to.
@@ -37,22 +38,24 @@ pub fn net_guardia(ctx: XdpContext) -> u32 {
     }
 }
 
+/// Drops blacklisted DNS queries, and frames whose header chain hides the L4 header from the
+/// DNS check.
 #[inline(always)]
-fn is_blacklisted_dns_query(ctx: &XdpContext) -> bool {
+fn is_dropped(ctx: &XdpContext) -> bool {
     let Some(ptr) = PARSED_PACKET.get_ptr_mut(0) else {
         return false;
     };
     let (start, end) = (ctx.data(), ctx.data_end());
-    if unsafe { parsing::parse_packet(start, end, ptr).is_none() } {
-        return false;
-    }
-    let pkt = unsafe { &*ptr };
-    if !dns_filter::is_blacklisted_query(start, end, pkt) {
-        return false;
-    }
+    let reason = match unsafe { parsing::parse_packet(start, end, ptr) } {
+        Some(HeaderChain::Complete) if dns_filter::is_blacklisted_query(start, end, unsafe { &*ptr }) => {
+            DROP_REASON_DNS_BLACKLIST
+        }
+        Some(HeaderChain::Truncated) => DROP_REASON_HEADER_CHAIN,
+        _ => return false,
+    };
     if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
         unsafe {
-            (*entry.as_mut_ptr()).fill(pkt, DROP_REASON_DNS_BLACKLIST, bpf_ktime_get_ns());
+            (*entry.as_mut_ptr()).fill(&*ptr, reason, bpf_ktime_get_ns());
         }
         entry.submit(0);
     }
