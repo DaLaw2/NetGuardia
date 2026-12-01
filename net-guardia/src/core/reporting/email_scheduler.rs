@@ -14,6 +14,7 @@ use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
 use crate::interface::system::secret_store::SecretStorePort;
 
 const LAST_SENT_WEEK_SNAPSHOT_KEY: &str = "weekly_report_last_sent_week";
+const WEEKLY_SEND_HOUR: u32 = 8;
 
 pub struct ReportScheduler {
     db: Arc<dyn ReportSnapshotRepo>,
@@ -44,7 +45,7 @@ impl ReportScheduler {
     }
 
     async fn send_if_due_at(&self, now: DateTime<Local>) {
-        if !is_send_window(now) {
+        if !is_past_weekly_send_time(now) {
             return;
         }
 
@@ -130,8 +131,8 @@ impl ReportScheduler {
     }
 }
 
-fn is_send_window(now: DateTime<Local>) -> bool {
-    now.weekday() == Weekday::Mon && now.hour() == 8
+fn is_past_weekly_send_time(now: DateTime<Local>) -> bool {
+    now.weekday() != Weekday::Mon || now.hour() >= WEEKLY_SEND_HOUR
 }
 
 fn report_week(now: DateTime<Local>) -> (i32, u32) {
@@ -252,13 +253,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn weekly_report_skips_outside_send_window() {
+    async fn weekly_report_missed_on_monday_is_sent_later_that_week() {
         let sent = Arc::new(AtomicUsize::new(0));
         let scheduler = scheduler(sent.clone());
-        let monday_after_window = Local.with_ymd_and_hms(2026, 5, 4, 9, 0, 0).single().unwrap();
+        let monday_before_send_time = Local.with_ymd_and_hms(2026, 5, 4, 7, 59, 0).single().unwrap();
+        let wednesday = Local.with_ymd_and_hms(2026, 5, 6, 14, 0, 0).single().unwrap();
 
-        scheduler.send_if_due_at(monday_after_window).await;
-
+        scheduler.send_if_due_at(monday_before_send_time).await;
         assert_eq!(sent.load(Ordering::Relaxed), 0);
+
+        scheduler.send_if_due_at(wednesday).await;
+        assert_eq!(sent.load(Ordering::Relaxed), 1);
     }
 }

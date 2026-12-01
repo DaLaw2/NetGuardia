@@ -263,6 +263,7 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
     let drift_detector;
     let drift_tx;
     let report_scheduler;
+    let geoip;
     let monitoring_interval_secs;
     {
         let runtime = system.runtime_mut()?;
@@ -274,6 +275,7 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
         drift_detector = runtime.detection.drift_detector.clone();
         drift_tx = runtime.foundation.channels.drift_tx.clone();
         report_scheduler = runtime.reporting.report_scheduler.take();
+        geoip = runtime.response.geoip.clone();
     }
 
     let (health_shutdown, health_handle) = health.clone().run(Duration::from_secs(monitoring_interval_secs)).await;
@@ -291,6 +293,7 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
         database.clone() as Arc<dyn StatsRepo>,
         database as Arc<dyn ReportSnapshotRepo>,
         health_query,
+        geoip,
     );
     system.lifecycle.spawn("stats_aggregator", async move {
         log!(ReportingLog::StatsAggregatorStarted);

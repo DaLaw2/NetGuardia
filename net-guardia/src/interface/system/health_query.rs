@@ -9,6 +9,7 @@ pub trait HealthQuery: Send + Sync {
     fn get_current_metrics(&self) -> SystemHealthMetrics;
     fn get_health_status(&self) -> SystemHealthStatus;
     fn get_ebpf_health(&self) -> EbpfHealth;
+    fn disk_usage_percent(&self) -> Option<f32>;
     fn subscribe_to_metrics(&self) -> broadcast::Receiver<Arc<SystemHealthMetrics>>;
 }
 

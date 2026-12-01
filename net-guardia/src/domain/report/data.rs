@@ -32,7 +32,7 @@ pub struct ThreatBreakdownItem {
 pub struct BlockedIpItem {
     pub ip: String,
     pub count: u64,
-    pub country: String,
+    pub country: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +64,6 @@ pub struct SoarActivity {
 pub struct SystemHealthSummary {
     pub avg_cpu_percent: f64,
     pub avg_memory_percent: f64,
-    pub disk_usage_percent: f64,
+    pub disk_usage_percent: Option<f64>,
     pub ebpf_status: String,
 }

@@ -86,8 +86,8 @@ pub async fn build_report_data(db: &dyn ReportSnapshotRepo) -> Result<ReportData
         SystemHealthSummary {
             avg_cpu_percent: 0.0,
             avg_memory_percent: 0.0,
-            disk_usage_percent: 0.0,
-            ebpf_status: "running".into(),
+            disk_usage_percent: None,
+            ebpf_status: "unknown".into(),
         },
     )
     .await?;

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use macros::log;
 
-use super::html::escape;
+use super::html::{UNKNOWN_VALUE, escape, percent_or_unknown};
 use super::report_data_builder::build_report_data;
 use crate::common::error::Error;
 use crate::common::error::codec::CodecError;
@@ -47,7 +47,7 @@ fn render_html_report(data: &ReportData) -> String {
             "<tr><td><code>{}</code></td><td class=\"num\">{}</td><td>{}</td></tr>",
             escape(&ip.ip),
             ip.count,
-            escape(&ip.country)
+            escape(ip.country.as_deref().unwrap_or(UNKNOWN_VALUE))
         ));
     }
     if data.top_blocked_ips.is_empty() {
@@ -148,9 +148,9 @@ fn render_html_report(data: &ReportData) -> String {
     <table>
       <thead><tr><th>Metric</th><th style="text-align:right">Value</th></tr></thead>
       <tbody>
-        <tr><td>Avg CPU</td><td class="num">{avg_cpu:.1}%</td></tr>
-        <tr><td>Avg Memory</td><td class="num">{avg_mem:.1}%</td></tr>
-        <tr><td>Disk Usage</td><td class="num">{disk:.1}%</td></tr>
+        <tr><td>CPU</td><td class="num">{avg_cpu:.1}%</td></tr>
+        <tr><td>Memory</td><td class="num">{avg_mem:.1}%</td></tr>
+        <tr><td>Disk Usage</td><td class="num">{disk}</td></tr>
         <tr><td>eBPF Status</td><td>{ebpf_status}</td></tr>
       </tbody>
     </table>
@@ -177,7 +177,7 @@ fn render_html_report(data: &ReportData) -> String {
         auto_unblocks = data.soar_activity.auto_unblocks,
         avg_cpu = data.system_health.avg_cpu_percent,
         avg_mem = data.system_health.avg_memory_percent,
-        disk = data.system_health.disk_usage_percent,
+        disk = percent_or_unknown(data.system_health.disk_usage_percent),
         ebpf_status = escape(&data.system_health.ebpf_status),
         rec_items = rec_items,
     )
@@ -244,5 +244,25 @@ mod tests {
         assert_eq!(path, PathBuf::from("/tmp/netguardia-reports/adapter-owned-report.html"));
         assert!(!calls[0].1.contains("<script>alert(1)</script>"));
         assert!(calls[0].1.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    }
+
+    #[tokio::test]
+    async fn html_report_shows_unknown_figures_instead_of_placeholders() {
+        let mut values = HashMap::new();
+        values.insert(
+            "weekly_top_ips".to_string(),
+            r#"[{"ip":"203.0.113.9","count":4,"country":null}]"#.to_string(),
+        );
+        let repo = FakeSnapshots { values };
+        let writer = CaptureWriter::default();
+
+        generate_html_report(&repo, &writer, "/tmp/netguardia-reports")
+            .await
+            .expect("generate report");
+
+        let html = &writer.calls.lock()[0].1;
+        assert!(html.contains("<td class=\"num\">4</td><td>\u{2014}</td>"));
+        assert!(html.contains("<tr><td>Disk Usage</td><td class=\"num\">\u{2014}</td></tr>"));
+        assert!(html.contains("<tr><td>eBPF Status</td><td>unknown</td></tr>"));
     }
 }
