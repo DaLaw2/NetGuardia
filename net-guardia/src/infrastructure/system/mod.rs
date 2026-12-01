@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use macros::log;
 use sd_notify::NotifyState;
-use tokio::signal::ctrl_c;
 use tokio::sync::mpsc::Sender;
 use tokio::time::sleep;
 
@@ -25,6 +24,7 @@ use crate::interface::system::system_control::SystemCommandPort;
 mod lifecycle;
 mod runtime_start;
 mod setup;
+mod signal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutdownMode {
@@ -151,7 +151,12 @@ impl System {
         runtime_start::start_external(self, suricata_detection_tx);
         log!(SystemLog::InitializeComplete);
         tokio::select! {
-            _ = ctrl_c() => Ok(ShutdownMode::Shutdown),
+            signal = signal::shutdown_signal() => {
+                if let Err(err) = signal {
+                    log!(err);
+                }
+                Ok(ShutdownMode::Shutdown)
+            }
             mode = shutdown_rx.recv() => Ok(mode.unwrap_or(ShutdownMode::Shutdown)),
         }
     }

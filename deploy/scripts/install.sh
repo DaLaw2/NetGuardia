@@ -18,6 +18,7 @@ INSTALL_DIR="/opt/netguardia"
 BIN_DIR="${INSTALL_DIR}/bin"
 DATA_DIR="/var/lib/netguardia"
 LOG_DIR="/var/log/netguardia"
+ENV_FILE="/etc/netguardia/netguardia.env"
 SERVICE_USER="netguardia"
 SERVICE_GROUP="netguardia"
 GITHUB_REPO="dalaw2/NetGuardia"
@@ -110,12 +111,36 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEPLOY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if [[ -f "${DEPLOY_DIR}/netguardia.service" ]]; then
-    info "Installing systemd unit"
+    [[ -f "${DEPLOY_DIR}/netguardia-keygen.service" ]] || fatal "netguardia-keygen.service not found in ${DEPLOY_DIR}"
+    [[ -f "${SCRIPT_DIR}/netguardia-keygen.sh" ]] || fatal "netguardia-keygen.sh not found in ${SCRIPT_DIR}"
+    info "Installing systemd units"
+    install -m 0755 "${SCRIPT_DIR}/netguardia-keygen.sh" "${BIN_DIR}/netguardia-keygen"
+    install -m 0644 "${DEPLOY_DIR}/netguardia-keygen.service" /etc/systemd/system/netguardia-keygen.service
     install -m 0644 "${DEPLOY_DIR}/netguardia.service" /etc/systemd/system/netguardia.service
     systemctl daemon-reload
     systemctl enable netguardia.service
 else
     warn "netguardia.service not found at ${DEPLOY_DIR}/netguardia.service — skipping"
+fi
+
+REPO_ROOT="$(cd "${DEPLOY_DIR}/.." && pwd)"
+MODELS_SRC="${REPO_ROOT}/models"
+GEOIP_REL="net-guardia/static/geo/dbip-city-lite.mmdb"
+GEOIP_SRC="${REPO_ROOT}/${GEOIP_REL}"
+
+if [[ -f "${INSTALL_DIR}/models/manifest.yaml" ]]; then
+    info "Keeping existing model bundle in ${INSTALL_DIR}/models"
+else
+    [[ -f "${MODELS_SRC}/manifest.yaml" ]] || fatal "Model bundle not found at ${MODELS_SRC}; run install.sh from a repository checkout"
+    info "Installing model bundle"
+    cp -r "${MODELS_SRC}" "${INSTALL_DIR}/models"
+fi
+
+if [[ -f "${GEOIP_SRC}" ]] && ! head -c 128 "${GEOIP_SRC}" | grep -q "git-lfs"; then
+    info "Installing GeoIP database"
+    install -D -m 0644 "${GEOIP_SRC}" "${INSTALL_DIR}/${GEOIP_REL}"
+else
+    warn "GeoIP database missing or still a Git LFS pointer (run 'git lfs pull'); country blocking will be disabled"
 fi
 
 # ── Install logrotate config ─────────────────────────────────────────────────
@@ -131,4 +156,5 @@ info "NetGuardia installed successfully"
 info "  Binary:  ${BIN_DIR}/net-guardia"
 info "  Data:    ${DATA_DIR}"
 info "  Logs:    ${LOG_DIR}"
+info "  Keys:    ${ENV_FILE} (generated on first start; back it up)"
 info "  Service: systemctl start netguardia"
