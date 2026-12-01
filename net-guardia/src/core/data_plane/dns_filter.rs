@@ -3,14 +3,14 @@ use core::str;
 use dashmap::DashSet;
 use net_guardia_abi::model::dns_name::DnsName;
 
+use net_guardia_abi::define::offset::{ETHER_TYPE_IPV4, ETHER_TYPE_IPV6};
+
 use crate::common::error::Error;
+use crate::common::utils::packet_parser::l3_header;
 use crate::domain::data_plane::error::EbpfError;
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 
-const ETH_HEADER_LEN: usize = 14;
-const ETH_TYPE_IPV4: u16 = 0x0800;
-const ETH_TYPE_IPV6: u16 = 0x86DD;
 const IPV4_MIN_HEADER_LEN: usize = 20;
 const IPV6_HEADER_LEN: usize = 40;
 const UDP_HEADER_LEN: usize = 8;
@@ -99,46 +99,42 @@ impl DnsFilter {
     }
 
     pub fn parse_query_name(raw: &[u8]) -> Option<(DnsName, usize)> {
-        if raw.len() < ETH_HEADER_LEN {
-            return None;
-        }
-
-        let eth_type = u16::from_be_bytes([raw[12], raw[13]]);
-        let (l3_header_len, l3_payload_end) = match eth_type {
-            ETH_TYPE_IPV4 => {
-                if raw.len() < ETH_HEADER_LEN + IPV4_MIN_HEADER_LEN {
+        let (ether_type, l3_start) = l3_header(raw)?;
+        let (l3_header_len, l3_payload_end) = match ether_type {
+            ETHER_TYPE_IPV4 => {
+                if raw.len() < l3_start + IPV4_MIN_HEADER_LEN {
                     return None;
                 }
-                let ihl = (raw[14] & 0x0F) as usize * 4;
+                let ihl = (raw[l3_start] & 0x0F) as usize * 4;
                 if ihl < IPV4_MIN_HEADER_LEN {
                     return None;
                 }
-                let total_len = u16::from_be_bytes([raw[16], raw[17]]) as usize;
-                if total_len < ihl || raw.len() < ETH_HEADER_LEN + total_len {
+                let total_len = u16::from_be_bytes([raw[l3_start + 2], raw[l3_start + 3]]) as usize;
+                if total_len < ihl || raw.len() < l3_start + total_len {
                     return None;
                 }
-                if raw[ETH_HEADER_LEN + 9] != UDP_PROTOCOL_NUMBER {
+                if raw[l3_start + 9] != UDP_PROTOCOL_NUMBER {
                     return None;
                 }
-                (ihl, ETH_HEADER_LEN + total_len)
+                (ihl, l3_start + total_len)
             }
-            ETH_TYPE_IPV6 => {
-                if raw.len() < ETH_HEADER_LEN + IPV6_HEADER_LEN + UDP_HEADER_LEN {
+            ETHER_TYPE_IPV6 => {
+                if raw.len() < l3_start + IPV6_HEADER_LEN + UDP_HEADER_LEN {
                     return None;
                 }
-                if raw[ETH_HEADER_LEN + 6] != UDP_PROTOCOL_NUMBER {
+                if raw[l3_start + 6] != UDP_PROTOCOL_NUMBER {
                     return None;
                 }
-                let payload_len = u16::from_be_bytes([raw[18], raw[19]]) as usize;
-                if raw.len() < ETH_HEADER_LEN + IPV6_HEADER_LEN + payload_len {
+                let payload_len = u16::from_be_bytes([raw[l3_start + 4], raw[l3_start + 5]]) as usize;
+                if raw.len() < l3_start + IPV6_HEADER_LEN + payload_len {
                     return None;
                 }
-                (IPV6_HEADER_LEN, ETH_HEADER_LEN + IPV6_HEADER_LEN + payload_len)
+                (IPV6_HEADER_LEN, l3_start + IPV6_HEADER_LEN + payload_len)
             }
             _ => return None,
         };
 
-        let udp_start = ETH_HEADER_LEN + l3_header_len;
+        let udp_start = l3_start + l3_header_len;
         if udp_start + UDP_HEADER_LEN > l3_payload_end {
             return None;
         }
@@ -376,6 +372,16 @@ mod tests {
 
         assert_eq!(wire_format_to_domain(&name).as_deref(), Some("example.com"));
         assert_eq!(len, 13);
+    }
+
+    #[test]
+    fn parse_query_name_accepts_vlan_tagged_query() {
+        let mut frame = ipv4_dns_query_frame();
+        frame.splice(12..12, [0x81, 0x00, 0x00, 0x0a]);
+
+        let (name, _) = DnsFilter::parse_query_name(&frame).expect("tagged DNS query");
+
+        assert_eq!(wire_format_to_domain(&name).as_deref(), Some("example.com"));
     }
 
     #[test]
