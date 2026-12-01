@@ -7,6 +7,7 @@ use super::{alert_websocket, drop_websocket, flow_websocket, fusion_websocket, h
 use crate::adapter::ebpf::drop_monitor::DropMonitor;
 use crate::adapter::http::helpers::{internal_error, json_error};
 use crate::adapter::http::session::SessionCookieService;
+use crate::adapter::websocket::ws_bridge::WsGrant;
 use crate::core::common::statistics::FlowStatistics;
 use crate::core::identity::session_service::SessionService;
 use crate::core::inference::alert::MLAlert;
@@ -31,8 +32,8 @@ fn validate_ws_auth(
     req: &HttpRequest,
     session_service: &web::Data<SessionService>,
     cookie_service: &web::Data<SessionCookieService>,
-    required_permission: &str,
-) -> Result<(), ActixError> {
+    required_permission: &'static str,
+) -> Result<WsGrant, ActixError> {
     let Some(cookie) = req.cookie(cookie_service.cookie_name()) else {
         return Err(ws_rejection(StatusCode::UNAUTHORIZED, "Missing authentication cookie"));
     };
@@ -40,7 +41,11 @@ fn validate_ws_auth(
         .claims_for_session(cookie.value())
         .ok_or_else(|| ws_rejection(StatusCode::UNAUTHORIZED, "Invalid or expired session"))?;
     if has_permission(&claims, required_permission) {
-        Ok(())
+        Ok(WsGrant {
+            sessions: session_service.clone().into_inner(),
+            session_id: cookie.value().to_string(),
+            permission: required_permission,
+        })
     } else {
         Err(ws_rejection(StatusCode::FORBIDDEN, "Insufficient permissions"))
     }
@@ -61,8 +66,8 @@ async fn health_ws(
     session_service: web::Data<SessionService>,
     cookie_service: web::Data<SessionCookieService>,
 ) -> Result<HttpResponse, ActixError> {
-    validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_DASHBOARD_READ)?;
-    Ok(health_websocket::websocket_system_health(req, stream, health)
+    let grant = validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_DASHBOARD_READ)?;
+    Ok(health_websocket::websocket_system_health(req, stream, health, grant)
         .await
         .unwrap_or_else(|err| internal_error(format!("WebSocket error: {}", err))))
 }
@@ -74,8 +79,8 @@ async fn alerts_ws(
     session_service: web::Data<SessionService>,
     cookie_service: web::Data<SessionCookieService>,
 ) -> Result<HttpResponse, ActixError> {
-    validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_AI_DETECTION_READ)?;
-    Ok(alert_websocket::websocket_alert(req, stream, ai)
+    let grant = validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_AI_DETECTION_READ)?;
+    Ok(alert_websocket::websocket_alert(req, stream, ai, grant)
         .await
         .unwrap_or_else(|err| internal_error(format!("WebSocket error: {}", err))))
 }
@@ -87,8 +92,8 @@ async fn fusion_ws(
     session_service: web::Data<SessionService>,
     cookie_service: web::Data<SessionCookieService>,
 ) -> Result<HttpResponse, ActixError> {
-    validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_FUSION_READ)?;
-    Ok(fusion_websocket::websocket_fusion(req, stream, threat_tx)
+    let grant = validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_FUSION_READ)?;
+    Ok(fusion_websocket::websocket_fusion(req, stream, threat_tx, grant)
         .await
         .unwrap_or_else(|err| internal_error(format!("WebSocket error: {}", err))))
 }
@@ -100,8 +105,8 @@ async fn flows_ws(
     session_service: web::Data<SessionService>,
     cookie_service: web::Data<SessionCookieService>,
 ) -> Result<HttpResponse, ActixError> {
-    validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_TRAFFIC_MAP_READ)?;
-    Ok(flow_websocket::flow_stats_ws(req, stream, stats)
+    let grant = validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_TRAFFIC_MAP_READ)?;
+    Ok(flow_websocket::flow_stats_ws(req, stream, stats, grant)
         .await
         .unwrap_or_else(|err| internal_error(format!("WebSocket error: {}", err))))
 }
@@ -113,8 +118,8 @@ async fn drops_ws(
     session_service: web::Data<SessionService>,
     cookie_service: web::Data<SessionCookieService>,
 ) -> Result<HttpResponse, ActixError> {
-    validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_DROPS_READ)?;
-    Ok(drop_websocket::websocket_drops(req, stream, monitor)
+    let grant = validate_ws_auth(&req, &session_service, &cookie_service, PERMISSION_DROPS_READ)?;
+    Ok(drop_websocket::websocket_drops(req, stream, monitor, grant)
         .await
         .unwrap_or_else(|err| internal_error(format!("WebSocket error: {}", err))))
 }

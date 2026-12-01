@@ -48,22 +48,23 @@ impl SuricataManager {
             return (shutdown_tx, handle);
         }
 
+        let launch = self.config.load_full();
         let handle = tokio::spawn(async move {
-            self.supervisor_loop(shutdown_rx).await;
+            self.supervisor_loop(launch, shutdown_rx).await;
         });
 
         (shutdown_tx, handle)
     }
 
-    async fn supervisor_loop(self: Arc<Self>, mut shutdown_rx: oneshot::Receiver<()>) {
+    async fn supervisor_loop(self: Arc<Self>, launch: Arc<AppConfig>, mut shutdown_rx: oneshot::Receiver<()>) {
         loop {
-            if let Err(e) = Self::preflight(&self.config) {
+            if let Err(e) = Self::preflight(&launch) {
                 self.health
                     .store(Arc::new(SuricataHealth::Stopped { reason: e.to_string() }));
                 return;
             }
 
-            let mut child = match self.spawn_child() {
+            let mut child = match Self::spawn_child(&launch) {
                 Ok(c) => c,
                 Err(e) => {
                     self.health
@@ -107,8 +108,7 @@ impl SuricataManager {
         }
     }
 
-    fn preflight(config: &Arc<ArcSwap<AppConfig>>) -> Result<(), Error> {
-        let config = config.load();
+    fn preflight(config: &AppConfig) -> Result<(), Error> {
         let bin = &config.suricata.binary_path;
         if !Path::new(bin).exists() {
             Err(SuricataError::BinaryNotFound(bin.clone()))?;
@@ -120,8 +120,7 @@ impl SuricataManager {
         Ok(())
     }
 
-    fn spawn_child(&self) -> Result<Child, Error> {
-        let config = self.config.load();
+    fn spawn_child(config: &AppConfig) -> Result<Child, Error> {
         let sc = &config.suricata;
         let iface = &config.ebpf.ingress_ifname;
 

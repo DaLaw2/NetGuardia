@@ -18,8 +18,6 @@ pub struct ObservabilityConfig {
     pub log_live_default_limit: usize,
     #[setting(key = "log_live_max_limit", default = "2000")]
     pub log_live_max_limit: usize,
-    #[setting(key = "default_event_channel_capacity", default = "256")]
-    pub default_event_channel_capacity: usize,
     #[setting(key = "drop_channel_capacity", default = "100")]
     pub drop_channel_capacity: usize,
 }
@@ -35,10 +33,6 @@ impl ObservabilityConfig {
         require_config_field(
             self.log_live_max_limit >= self.log_live_default_limit,
             "observability.log_live_max_limit",
-        )?;
-        require_config_field(
-            self.default_event_channel_capacity > 0,
-            "observability.default_event_channel_capacity",
         )?;
         require_config_field(self.drop_channel_capacity > 0, "observability.drop_channel_capacity")
     }

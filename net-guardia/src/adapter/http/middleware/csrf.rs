@@ -8,6 +8,7 @@ use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
 use actix_web::http::Method;
 use actix_web::{Error as ActixError, HttpResponse, web};
 
+use crate::adapter::http::middleware::routed_path;
 use crate::adapter::http::session::SessionCookieService;
 use crate::core::identity::session_service::{CsrfTokenStatus, SessionService};
 
@@ -53,7 +54,7 @@ where
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let service = Rc::clone(&self.service);
-        let path = req.path().to_string();
+        let path = routed_path(&req);
         let method = req.method().clone();
         let has_api_key = req.headers().contains_key(API_KEY_HEADER);
         let csrf_token = req

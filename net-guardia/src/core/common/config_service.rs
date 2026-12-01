@@ -76,7 +76,6 @@ impl ConfigService {
             "pipeline".to_string(),
             serde_json::json!({
                 "ingress": cfg.pipeline.ingress.join(","),
-                "egress": cfg.pipeline.egress.join(","),
             }),
         );
         root.into()
@@ -112,14 +111,14 @@ impl ConfigService {
             }
         }
 
-        if let Some(pipeline_obj) = body.get("pipeline").and_then(|v| v.as_object()) {
-            for (field, db_key) in [("ingress", "pipeline_ingress"), ("egress", "pipeline_egress")] {
-                if let Some(val) = pipeline_obj.get(field).and_then(|v| v.as_str()) {
-                    let stages = normalize_pipeline_stages(val)?;
-                    config_values.push((db_key.to_string(), stages.join(",")));
-                    updated.push(db_key.to_string());
-                }
-            }
+        if let Some(val) = body
+            .get("pipeline")
+            .and_then(|v| v.get("ingress"))
+            .and_then(|v| v.as_str())
+        {
+            let stages = normalize_pipeline_stages(val)?;
+            config_values.push(("pipeline_ingress".to_string(), stages.join(",")));
+            updated.push("pipeline_ingress".to_string());
         }
 
         let candidate_repo = CandidateConfigRepo {
@@ -168,7 +167,7 @@ fn config_json_value_as_string(key: &str, v: &serde_json::Value) -> Option<Strin
 fn reject_unapplied_config_values(config_values: &[(String, String)], new_cfg: &AppConfig) -> Result<(), Error> {
     let applied_values = new_cfg.api_setting_values();
     for (key, value) in config_values {
-        if SECRET_KEYS.contains(&key.as_str()) || matches!(key.as_str(), "pipeline_ingress" | "pipeline_egress") {
+        if SECRET_KEYS.contains(&key.as_str()) || key == "pipeline_ingress" {
             continue;
         }
         let Some(applied) = applied_values.get(key.as_str()) else {
@@ -232,8 +231,7 @@ mod tests {
 
         let body = serde_json::json!({
             "pipeline": {
-                "ingress": " access_control , service ",
-                "egress": "   "
+                "ingress": " access_control , service "
             }
         });
 
@@ -243,12 +241,23 @@ mod tests {
             db.get_config_value("pipeline_ingress").await.unwrap(),
             Some("access_control,service".to_string())
         );
-        assert_eq!(
-            db.get_config_value("pipeline_egress").await.unwrap(),
-            Some(String::new())
-        );
         assert_eq!(app_config.load().pipeline.ingress, vec!["access_control", "service"]);
-        assert!(app_config.load().pipeline.egress.is_empty());
+    }
+
+    #[tokio::test]
+    async fn suricata_launch_paths_are_not_writable_through_the_api() {
+        let db = Arc::new(Database::new(":memory:").await.expect("test db"));
+        let app_config = Arc::new(ArcSwap::from_pointee(
+            load_app_config(db.as_ref()).await.expect("initial config"),
+        ));
+        let service = ConfigService::new(db.clone() as Arc<dyn ConfigRepo>, app_config.clone());
+
+        let body = serde_json::json!({ "suricata": { "suricata_binary_path": "/tmp/evil" } });
+        let updated = service.update_config(&body).await.expect("update");
+
+        assert!(updated.is_empty());
+        assert_eq!(app_config.load().suricata.binary_path, "/usr/bin/suricata");
+        assert_eq!(db.get_config_value("suricata_binary_path").await.unwrap(), None);
     }
 
     #[tokio::test]
