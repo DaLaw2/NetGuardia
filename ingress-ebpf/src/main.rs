@@ -17,7 +17,7 @@ use net_guardia_abi::model::drop_event::DropEvent;
 use net_guardia_abi::model::ip_address::IpVersion;
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
-use crate::action::{access_control, protocol_filter, rate_limit};
+use crate::action::{access_control, dns_filter, protocol_filter, rate_limit};
 
 #[map]
 static PROGRAM_ARRAY: ProgramArray = ProgramArray::with_max_entries(MAX_STAGES, 0);
@@ -55,16 +55,7 @@ fn chain_next(ctx: &XdpContext, current_id: u32) {
 fn emit_drop_event(pkt: &ParsedPacket, reason: u8) {
     if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
         unsafe {
-            let event = &mut *entry.as_mut_ptr();
-            event.timestamp_ns = bpf_ktime_get_ns();
-            event.src_ip = pkt.src_ip;
-            event.dst_ip = pkt.dst_ip;
-            event.src_port = pkt.src_port;
-            event.dst_port = pkt.dst_port;
-            event.protocol = pkt.protocol;
-            event.reason = reason;
-            event.ip_version = pkt.ip_version;
-            event._pad = 0;
+            (*entry.as_mut_ptr()).fill(pkt, reason, bpf_ktime_get_ns());
         }
         entry.submit(0);
     }
@@ -80,6 +71,13 @@ unsafe fn packet_intake(ctx: &XdpContext) {
             (*ptr).timestamp_ns = bpf_ktime_get_ns();
         }
         chain_next(ctx, STAGE_ENTRY);
+    } else {
+        // Unparsed frames go straight to `transmission`, which must not see the previous
+        // frame's L4 fields.
+        unsafe {
+            (*ptr).protocol = 0;
+            (*ptr).payload_offset = 0;
+        }
     }
 }
 
@@ -205,14 +203,32 @@ unsafe fn try_protocol_filter(ctx: &XdpContext) -> Result<u32, ()> {
     }
 }
 
+/// Every frame that is not dropped ends here, including whitelisted ones, so the DNS blacklist
+/// applies to all traffic handed to AF_XDP regardless of the configured stages.
 #[xdp]
 pub fn transmission(ctx: XdpContext) -> u32 {
+    if is_blacklisted_dns_query(&ctx) {
+        return xdp_action::XDP_DROP;
+    }
     // An XSK socket only accepts frames from the hardware queue it is bound to.
     let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     match INGRESS_XSKS_MAP.redirect(queue_id, 0) {
         Ok(action) => action,
         Err(_) => xdp_action::XDP_PASS,
     }
+}
+
+#[inline(always)]
+fn is_blacklisted_dns_query(ctx: &XdpContext) -> bool {
+    let Some(ptr) = PARSED_PACKET.get_ptr(0) else {
+        return false;
+    };
+    let pkt = unsafe { &*ptr };
+    if dns_filter::is_blacklisted_query(ctx.data(), ctx.data_end(), pkt) {
+        emit_drop_event(pkt, DROP_REASON_DNS_BLACKLIST);
+        return true;
+    }
+    false
 }
 
 #[cfg(all(not(test), any(target_arch = "bpf", target_os = "none")))]

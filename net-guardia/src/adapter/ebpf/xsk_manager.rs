@@ -14,14 +14,12 @@ use aya::maps::{MapData, XskMap};
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
 use crossbeam::queue::SegQueue;
 use macros::log;
-use net_guardia_abi::define::drop_reason::DROP_REASON_DNS_BLACKLIST;
 use net_guardia_abi::define::setting::MAX_XSK_QUEUES;
 use parking_lot::Mutex;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use xsk_rs::config::{BindFlags, FrameSize, Interface, LibxdpFlags, QueueSize, SocketConfig, UmemConfig};
 use xsk_rs::{CompQueue, FillQueue, FrameDesc, RxQueue, Socket, TxQueue, Umem};
 
-use crate::adapter::ebpf::drop_monitor::DropMonitor;
 use crate::common::error::Error;
 use crate::common::error::system::SystemError;
 use crate::common::utils::packet_parser::parse_packet_at;
@@ -30,7 +28,6 @@ use crate::domain::common::config::ebpf::EbpfConfig;
 use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
-use crate::interface::data_plane::dns_query_filter::DnsQueryFilter;
 use crate::interface::data_plane::packet_sink::PacketSink;
 
 struct BufferPool {
@@ -106,8 +103,6 @@ impl XskManager {
     pub fn run(
         &self,
         sink: Option<Arc<dyn PacketSink>>,
-        dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-        drop_monitor: Option<Arc<DropMonitor>>,
         shutdowns: &SegQueue<oneshot::Sender<()>>,
     ) -> Result<(), Error> {
         if self.ingress_xsk_map.lock().is_none() || self.egress_xsk_map.lock().is_none() {
@@ -129,8 +124,6 @@ impl XskManager {
                 &network.ingress_ifname,
                 Direction::Ingress,
                 sink.clone(),
-                dns_filter.clone(),
-                drop_monitor.clone(),
             )?;
             self.register(&self.ingress_xsk_map, queue_id, &pair)?;
             let forward_to = egress_tx[(queue_id % egress_queues) as usize].0.clone();
@@ -145,8 +138,6 @@ impl XskManager {
                 &network.egress_ifname,
                 Direction::Egress,
                 sink.clone(),
-                None,
-                drop_monitor.clone(),
             )?;
             self.register(&self.egress_xsk_map, queue_id, &pair)?;
             let forward_to = ingress_tx[(queue_id % ingress_queues) as usize].0.clone();
@@ -193,8 +184,6 @@ pub struct XskPair {
     rx: RxQueue,
     frame_pool: Vec<FrameDesc>,
     sink: Option<Arc<dyn PacketSink>>,
-    dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-    drop_monitor: Option<Arc<DropMonitor>>,
     packet_buffer_size: usize,
     buffer_pool_capacity: usize,
     completion_batch_size: usize,
@@ -211,8 +200,6 @@ impl XskPair {
         rx_ifname: &str,
         direction: Direction,
         sink: Option<Arc<dyn PacketSink>>,
-        dns_filter: Option<Arc<dyn DnsQueryFilter>>,
-        drop_monitor: Option<Arc<DropMonitor>>,
     ) -> Result<Self, Error> {
         let ifname_field = match direction {
             Direction::Ingress => "ebpf.ingress_ifname",
@@ -278,8 +265,6 @@ impl XskPair {
             rx,
             frame_pool: pool_frames,
             sink,
-            dns_filter,
-            drop_monitor,
             packet_buffer_size: config.packet_buffer_size,
             buffer_pool_capacity: config.buffer_pool_capacity,
             completion_batch_size: config.xsk_completion_batch_size,
@@ -389,14 +374,6 @@ impl XskPair {
             for rx_desc in rx_descs.iter().take(rx_count) {
                 let data = unsafe { self.umem.data(rx_desc) };
                 let raw = data.contents();
-                if let Some(ref dns) = self.dns_filter
-                    && dns.is_query_blacklisted(raw)
-                {
-                    if let Some(ref monitor) = self.drop_monitor {
-                        monitor.record_drop_count(DROP_REASON_DNS_BLACKLIST);
-                    }
-                    continue;
-                }
                 if let Some(ref sink) = self.sink
                     && let Some((packet_info, _)) = parse_packet_at(raw, timestamp_us)
                 {

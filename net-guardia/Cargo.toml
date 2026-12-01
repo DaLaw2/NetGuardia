@@ -89,6 +89,10 @@ cargo_metadata = { workspace = true }
 which = { workspace = true }
 dotenvy = { workspace = true }
 
+[dev-dependencies]
+# Tests run DNS blacklist keys through the XDP programs' own packet parser and encoder.
+net-guardia-abi = { workspace = true, features = ["user", "kernel"] }
+
 [[bin]]
 name = "net-guardia"
 path = "src/main.rs"

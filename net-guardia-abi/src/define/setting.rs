@@ -11,3 +11,6 @@ pub const MAX_GEO_ENTRIES: u32 = 131072;
 
 /// Capacity of the ingress and egress XSK maps, i.e. the most hardware queues one NIC may expose.
 pub const MAX_XSK_QUEUES: u32 = 64;
+
+/// Capacity of the ingress and egress DNS blacklist tries.
+pub const MAX_DNS_BLACKLIST_ENTRIES: u32 = 65536;

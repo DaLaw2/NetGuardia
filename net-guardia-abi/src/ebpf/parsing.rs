@@ -9,6 +9,11 @@ use crate::define::offset::*;
 use crate::model::ip_address::IpVersion;
 use crate::model::parsed_packet::ParsedPacket;
 
+/// Parses the frame between `start` and `end` into `target`.
+///
+/// # Safety
+///
+/// `start..end` must be the readable bytes of one frame and `target` must be valid for writes.
 pub unsafe fn parse_packet(start: usize, end: usize, target: *mut ParsedPacket) -> Option<()> {
     let (ether_type, l3_start) = l3_header(start, end)?;
     unsafe {
