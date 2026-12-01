@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use macros::log;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::interval;
 
@@ -11,10 +11,10 @@ use super::alert::MLAlert;
 use super::drift_detector::DriftDetectorHandle;
 use super::runner::Inference;
 use crate::core::inference::aggregator::AttackAggregator;
-use crate::core::inference::flow_tracker::FlowTracker;
+use crate::core::inference::flow_tracker::{ClaimCandidate, FlowTracker};
 use crate::domain::common::config::constants::KNOWN_C2_PORTS;
 use crate::domain::detection::flow_features::FlowFeatures;
-use crate::domain::detection::flow_tracker::{FlowLimits, FlowSnapshot};
+use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::ml_detection::{FlowKey, InferenceStats};
 use crate::interface::data_plane::packet_sink::PacketSink;
@@ -25,7 +25,7 @@ const TCP_PROTOCOL: u8 = 6;
 const UDP_PROTOCOL: u8 = 17;
 const DNS_PORT: u16 = 53;
 const NTP_PORT: u16 = 123;
-const ALERT_THRESHOLD_MULTIPLIER: f32 = 1.2;
+const PENDING_CONFIRMATION_SHARE: usize = 2;
 
 pub struct EngineConfig {
     pub max_flows: usize,
@@ -59,6 +59,7 @@ impl Engine {
         engine_config: EngineConfig,
         flow_limits: FlowLimits,
         flow_trace_sink: Option<Arc<dyn FlowTraceSink>>,
+        connection_tx: mpsc::Sender<FlowKey>,
     ) -> Self {
         let interval_secs = engine_config.inference_interval_secs.max(1);
         let ticks_per_window = engine_config.aggregator_window_secs / interval_secs;
@@ -66,7 +67,11 @@ impl Engine {
             (ticks_per_window / engine_config.confirmation_window_fraction.max(1)).max(1) as usize;
         let aggregator = AttackAggregator::new(engine_config.aggregator_window_secs, engine_config.max_flows);
 
-        let tracker = Arc::new(FlowTracker::new(engine_config.max_flows, flow_limits));
+        let tracker = Arc::new(FlowTracker::new(
+            engine_config.max_flows,
+            flow_limits,
+            Some(connection_tx),
+        ));
 
         Self {
             tracker,
@@ -101,6 +106,10 @@ impl Engine {
 
     pub fn traffic_logger_directory(&self) -> Option<&Path> {
         self.flow_trace_sink.as_ref().map(|sink| sink.directory())
+    }
+
+    fn is_eligible(&self, flow: &FlowData) -> bool {
+        flow.packet_count() >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
     }
 
     fn effective_min_packets(flow_key: &FlowKey, global: usize, floor: usize) -> usize {
@@ -150,19 +159,21 @@ impl Engine {
             .unwrap_or(0);
 
         self.tracker.cleanup_stale_flows(now_us);
+        let dropped_connections = self.tracker.take_dropped_connections();
+        if dropped_connections > 0 {
+            log!(MLLog::ConnectionFeedDropped(dropped_connections));
+        }
 
         let total_count = self.tracker.flow_count();
-        let all_flows: Vec<_> = self
-            .tracker
-            .get_uninferred_flows(self.batch_size)
-            .into_iter()
-            .filter(|flow| {
-                flow.packet_count
-                    >= Self::effective_min_packets(&flow.flow_key, self.min_packets, self.min_packets_floor)
-            })
-            .collect();
+        let mut candidates = self.tracker.uninferred_candidates(|flow| self.is_eligible(flow));
+        let eligible_count = candidates.len();
+        select_claims(&mut candidates, self.batch_size, |key| {
+            self.aggregator.is_pending_confirmation(key)
+        });
+        let keys: Vec<_> = candidates.iter().map(|candidate| candidate.key).collect();
+        let all_flows = self.tracker.claim(&keys);
 
-        log!(MLLog::FlowStats(total_count, all_flows.len(), self.min_packets));
+        log!(MLLog::FlowStats(total_count, eligible_count, self.min_packets));
 
         if all_flows.is_empty() {
             return;
@@ -189,17 +200,13 @@ impl Engine {
     }
 
     fn update_drift(&self, batch: &[FlowSnapshot]) {
+        let Some(config) = self.inference_pipeline.active_config() else {
+            return;
+        };
         let batch = &batch[..batch.len().min(self.batch_size)];
-        let config = &self.inference_pipeline.config;
         for flow in batch {
             let features = FlowFeatures::extract_from_stats(&flow.feature_stats, &config.ae_feature_names);
-            let normalized: Vec<f64> = features
-                .features
-                .iter()
-                .zip(config.ae_scaler_mean.iter().zip(config.ae_scaler_std.iter()))
-                .map(|(&val, (&mean, &std))| if std.abs() > 1e-12 { (val - mean) / std } else { 0.0 })
-                .collect();
-            self.drift_detector.update(normalized);
+            self.drift_detector.update(features.features, config.clone());
         }
     }
 
@@ -233,13 +240,9 @@ impl Engine {
                     .attack_type
                     .and_then(|attack_type| self.inference_pipeline.confirmations_for_attack_type(attack_type))
                     .unwrap_or(self.default_confirmations);
-                let should_alert = self.aggregator.should_alert(
-                    &result.flow_key_raw,
-                    result.confidence,
-                    result.alert_threshold,
-                    required_confirmations,
-                    ALERT_THRESHOLD_MULTIPLIER,
-                );
+                let should_alert = self
+                    .aggregator
+                    .should_alert(&result.flow_key_raw, required_confirmations);
 
                 if should_alert {
                     log!(MLLog::ThreatDetected(
@@ -262,10 +265,38 @@ impl Engine {
     }
 }
 
+fn select_claims(candidates: &mut Vec<ClaimCandidate>, batch: usize, is_pending: impl Fn(&FlowKey) -> bool) {
+    if candidates.len() <= batch {
+        return;
+    }
+    let reserved = (batch / PENDING_CONFIRMATION_SHARE).max(1).min(batch);
+    let (mut pending, mut rest): (Vec<_>, Vec<_>) =
+        candidates.drain(..).partition(|candidate| is_pending(&candidate.key));
+    rest.extend(split_off_lowest_priority(&mut pending, reserved));
+    split_off_lowest_priority(&mut rest, batch - pending.len());
+    candidates.append(&mut pending);
+    candidates.append(&mut rest);
+}
+
+fn split_off_lowest_priority(candidates: &mut Vec<ClaimCandidate>, keep: usize) -> Vec<ClaimCandidate> {
+    if candidates.len() <= keep {
+        return Vec::new();
+    }
+    if keep > 0 {
+        candidates.select_nth_unstable_by_key(keep - 1, ClaimCandidate::priority);
+    }
+    candidates.split_off(keep)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use net_guardia_abi::define::tcp_flags::TCP_ACK;
+
     use super::*;
     use crate::domain::data_plane::ip_version::IpVersion;
+    use crate::domain::data_plane::user_packet::UserPacket;
 
     const HTTPS_PORT: u16 = 443;
 
@@ -358,5 +389,85 @@ mod tests {
             Engine::effective_min_packets(&flow_key(TCP_PROTOCOL, HTTPS_PORT), 5, TEST_FLOOR),
             5
         );
+    }
+
+    fn test_limits() -> FlowLimits {
+        FlowLimits {
+            max_packets_per_direction: 1000,
+            max_periods: 1000,
+            idle_threshold_us: 1_000_000,
+            bulk_min_packets: 4,
+            bulk_min_bytes: 1000,
+            idle_timeout_us: u64::MAX,
+            terminated_timeout_us: u64::MAX,
+        }
+    }
+
+    fn packet(src_port: u16, timestamp_us: u64) -> UserPacket {
+        UserPacket {
+            ip_version: IpVersion::V4,
+            protocol: TCP_PROTOCOL,
+            tcp_flags: TCP_ACK,
+            src_ip: [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            dst_ip: [10, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            src_port,
+            dst_port: 80,
+            packet_length: 100,
+            payload_length: 60,
+            header_length: 40,
+            tcp_window_size: 65535,
+            timestamp_us,
+            is_forward: true,
+        }
+    }
+
+    #[test]
+    fn batch_budget_rotates_across_all_eligible_flows() {
+        let tracker = FlowTracker::new(100, test_limits(), None);
+        let mut inferred = HashSet::new();
+        for tick in 1..=4u64 {
+            for port in 1..=10u16 {
+                tracker.process_packet(packet(port, tick * 1_000_000), false);
+            }
+            let mut candidates = tracker.uninferred_candidates(|flow| flow.flow_key.src_port != 10);
+            select_claims(&mut candidates, 3, |_| false);
+            let keys: Vec<_> = candidates.iter().map(|candidate| candidate.key).collect();
+            inferred.extend(tracker.claim(&keys).iter().map(|flow| flow.flow_key.src_port));
+        }
+
+        assert_eq!(inferred, (1..=9).collect());
+    }
+
+    #[test]
+    fn pending_confirmation_flow_confirms_under_a_new_flow_flood() {
+        const BATCH: usize = 4;
+        const REQUIRED_CONFIRMATIONS: usize = 3;
+        let tracker = FlowTracker::new(100_000, test_limits(), None);
+        let aggregator = AttackAggregator::new(60, 100_000);
+        let attack_key = FlowKey::from_packet(&packet(1, 1_000_000));
+        tracker.process_packet(packet(1, 1_000_000), false);
+
+        let mut next_port = 10_000u16;
+        let mut alerted_at_tick = None;
+        for tick in 0..10u64 {
+            let timestamp_us = (tick + 2) * 1_000_000;
+            tracker.process_packet(packet(1, timestamp_us), false);
+            for _ in 0..BATCH * 3 {
+                tracker.process_packet(packet(next_port, timestamp_us), false);
+                next_port += 1;
+            }
+
+            let mut candidates = tracker.uninferred_candidates(|_| true);
+            select_claims(&mut candidates, BATCH, |key| aggregator.is_pending_confirmation(key));
+            let keys: Vec<_> = candidates.iter().map(|candidate| candidate.key).collect();
+            tracker.claim(&keys);
+
+            if keys.contains(&attack_key) && aggregator.should_alert(&attack_key, REQUIRED_CONFIRMATIONS) {
+                alerted_at_tick = Some(tick);
+                break;
+            }
+        }
+
+        assert_eq!(alerted_at_tick, Some(2));
     }
 }

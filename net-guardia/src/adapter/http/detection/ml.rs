@@ -423,14 +423,11 @@ mod tests {
     }
 
     fn inference_with_error_state() -> web::Data<Inference> {
-        web::Data::new(Inference::new(
-            ModelSourceState::Error {
-                msg: "load failed".to_string(),
-                since: SystemTime::UNIX_EPOCH,
-                last_attempted_path: Some(PathBuf::from("models/manifest.yaml")),
-            },
-            Arc::new(test_inference_config()),
-        ))
+        web::Data::new(Inference::new(ModelSourceState::Error {
+            msg: "load failed".to_string(),
+            since: SystemTime::UNIX_EPOCH,
+            last_attempted_path: Some(PathBuf::from("models/manifest.yaml")),
+        }))
     }
 
     struct FakeRuntime;

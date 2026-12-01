@@ -15,7 +15,6 @@ use crate::common::log::suricata::SuricataLog;
 use crate::core::detection::send_detection_or_log;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{DetectionEvent, DetectionSource};
-use crate::domain::detection::attack_type::translate;
 
 const IANA_PROTO_ICMP: u8 = 1;
 const IANA_PROTO_TCP: u8 = 6;
@@ -158,11 +157,10 @@ impl SuricataMonitor {
         ));
 
         let category = alert.get("category").and_then(|x| x.as_str()).unwrap_or("unknown");
-        let canonical = translate(DetectionSource::Suricata, category);
 
         Some(DetectionEvent {
             source: DetectionSource::Suricata,
-            attack_type: canonical.as_str().to_string(),
+            attack_type: category.to_string(),
             confidence,
             source_ip: src_ip,
             dest_ip,
@@ -195,10 +193,14 @@ mod tests {
     use std::sync::Arc;
 
     use arc_swap::ArcSwap;
-    use tokio::sync::mpsc;
+    use tokio::sync::{broadcast, mpsc};
+    use tokio::time::timeout;
 
     use super::*;
+    use crate::core::detection::metrics::FusionMetrics;
+    use crate::core::detection::orchestrator::DetectionOrchestrator;
     use crate::domain::common::config::AppConfig;
+    use crate::domain::detection::attack_type::CanonicalAttackType;
 
     fn detection_event() -> DetectionEvent {
         DetectionEvent {
@@ -266,5 +268,66 @@ mod tests {
         drop(rx);
 
         assert!(!send_detection_or_log(&tx, detection_event()));
+    }
+
+    #[tokio::test]
+    async fn real_suricata_categories_reach_orchestrator_as_their_canonical_type() {
+        let cases = [
+            ("A Network Trojan was detected", CanonicalAttackType::C2Beacon),
+            ("Detection of a Network Scan", CanonicalAttackType::PortScan),
+            ("Attempted Denial of Service", CanonicalAttackType::DosDdos),
+            ("Web Application Attack", CanonicalAttackType::Exploit),
+            ("Attempted Information Leak", CanonicalAttackType::Reconnaissance),
+            (
+                "Crypto Currency Mining Activity Detected",
+                CanonicalAttackType::Cryptomining,
+            ),
+            (
+                "Attempt to login by a default username and password",
+                CanonicalAttackType::BruteForce,
+            ),
+            ("Misc activity", CanonicalAttackType::Unknown),
+            ("Potential Corporate Privacy Violation", CanonicalAttackType::Unknown),
+            ("Generic Protocol Command Decode", CanonicalAttackType::Unknown),
+        ];
+        let app_config = Arc::new(ArcSwap::from_pointee(AppConfig::defaults()));
+        let (detection_tx, detection_rx) = mpsc::channel(cases.len());
+        let (threat_tx, mut threat_rx) = broadcast::channel(cases.len());
+        let (audit_tx, _audit_rx) = broadcast::channel(cases.len());
+        let orchestrator = DetectionOrchestrator::new(
+            &app_config,
+            detection_rx,
+            threat_tx,
+            audit_tx,
+            None,
+            Arc::new(FusionMetrics::new()),
+        );
+        let monitor = SuricataMonitor {
+            config: app_config,
+            detection_tx,
+        };
+        let orchestrator_task = tokio::spawn(orchestrator.run());
+
+        for (i, (category, _)) in cases.iter().enumerate() {
+            let line = serde_json::json!({
+                "event_type": "alert",
+                "src_ip": format!("192.0.2.{}", i + 1),
+                "dest_ip": "198.51.100.20",
+                "proto": "TCP",
+                "alert": { "signature_id": 1, "signature": "test alert", "severity": 1, "category": category },
+            });
+            monitor.handle_line(&line.to_string()).await;
+        }
+
+        for (category, expected) in cases {
+            let threat = timeout(Duration::from_secs(5), threat_rx.recv())
+                .await
+                .expect("orchestrator should emit within timeout")
+                .expect("threat channel open");
+            assert_eq!(threat.attack_type, expected.as_str(), "category {category:?}");
+        }
+
+        drop(monitor);
+        orchestrator_task.await.expect("orchestrator task joins");
     }
 }

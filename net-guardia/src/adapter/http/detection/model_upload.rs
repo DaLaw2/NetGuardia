@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use actix_multipart::Multipart;
-use actix_web::{HttpResponse, Responder, Scope, web};
+use actix_web::{HttpResponse, Resource, Responder, web};
 use arc_swap::ArcSwap;
 use futures_util::TryStreamExt;
 use macros::log;
@@ -30,8 +30,8 @@ const BUNDLE_FILENAME: &str = "model_bundle.zip";
 const ONNX_SNIFF_BYTES: usize = 16;
 const PROMOTE_REQUIRED_PERMISSION: &str = PERMISSION_USERS_ADMIN;
 
-pub fn initialize() -> Scope {
-    web::scope("/ml/models").route("/upload", web::post().to(upload))
+pub fn initialize() -> Resource {
+    web::resource("/models/upload").route(web::post().to(upload))
 }
 
 async fn upload(

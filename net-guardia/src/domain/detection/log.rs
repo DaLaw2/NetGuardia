@@ -33,6 +33,9 @@ loggable! {
         #[error("Flow stats: total={total_flows}, qualified={flows_len}, min_packets={min_packets}")]
         FlowStats { total_flows: usize, flows_len: usize, min_packets: usize } => tracing::Level::TRACE,
 
+        #[error("Dropped {count} new-connection events for beaconing: channel full")]
+        ConnectionFeedDropped { count: u64 } => tracing::Level::WARN,
+
         #[error("Failed to parse packet (length: {len})")]
         ParsePacketFailed { len: usize } => tracing::Level::DEBUG,
 
@@ -93,6 +96,9 @@ loggable! {
         #[error("ML drift detected: {count} features drifted, max deviation {deviation:.2}σ")]
         DriftDetected { count: usize, deviation: f64 } => tracing::Level::WARN,
 
+        #[error("ML drift cleared: feature means are back within 3σ of the training baseline")]
+        DriftCleared => tracing::Level::INFO,
+
         #[error("ML drift update dropped: {reason}")]
         DriftUpdateDropped { reason: String } => tracing::Level::WARN,
 
@@ -147,6 +153,9 @@ loggable! {
 
         #[error("Beaconing detected: {src_ip} → {dst_ip}:{dst_port} CV={cv:.3} count={count}")]
         BeaconingDetected { src_ip: String, dst_ip: String, dst_port: u16, cv: f64, count: usize } => tracing::Level::WARN,
+
+        #[error("Beaconing cache full ({max_entries} entries): {dropped} new destination pairs not tracked since the last tick")]
+        BeaconingCacheFull { dropped: u64, max_entries: usize } => tracing::Level::WARN,
 
         #[error("Correlation cleanup: removed {removed} expired entries")]
         CorrelationCleanup { removed: usize } => tracing::Level::DEBUG,

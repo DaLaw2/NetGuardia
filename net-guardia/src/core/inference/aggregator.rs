@@ -6,8 +6,14 @@ use crate::domain::detection::ml_detection::FlowKey;
 
 const MAX_DETECTIONS_PER_FLOW: usize = 256;
 
+#[derive(Default)]
+struct FlowDetections {
+    hits: Vec<Instant>,
+    required: usize,
+}
+
 pub struct AttackAggregator {
-    detections: DashMap<FlowKey, Vec<(Instant, f32)>>,
+    detections: DashMap<FlowKey, FlowDetections>,
     window_duration: Duration,
     max_flow_keys: usize,
 }
@@ -21,14 +27,7 @@ impl AttackAggregator {
         }
     }
 
-    pub fn should_alert(
-        &self,
-        flow_key: &FlowKey,
-        score: f32,
-        threshold: f32,
-        required_confirmations: usize,
-        alert_multiplier: f32,
-    ) -> bool {
+    pub fn should_alert(&self, flow_key: &FlowKey, required_confirmations: usize) -> bool {
         let now = Instant::now();
 
         if self.detections.len() >= self.max_flow_keys && self.detections.get(flow_key).is_none() {
@@ -38,21 +37,30 @@ impl AttackAggregator {
             }
         }
 
-        let mut detections = self.detections.entry(*flow_key).or_default();
-        detections.retain(|(time, _)| now.duration_since(*time) < self.window_duration);
-        detections.push((now, score));
+        let mut flow = self.detections.entry(*flow_key).or_default();
+        flow.hits
+            .retain(|time| now.duration_since(*time) < self.window_duration);
+        flow.hits.push(now);
+        flow.required = required_confirmations;
         let history_limit = MAX_DETECTIONS_PER_FLOW.max(required_confirmations);
-        if detections.len() > history_limit {
-            let excess = detections.len() - history_limit;
-            detections.drain(0..excess);
+        if flow.hits.len() > history_limit {
+            let excess = flow.hits.len() - history_limit;
+            flow.hits.drain(0..excess);
         }
 
-        if detections.len() < required_confirmations {
-            return false;
-        }
+        flow.hits.len() >= required_confirmations
+    }
 
-        let avg_score: f32 = detections.iter().map(|(_, s)| s).sum::<f32>() / detections.len() as f32;
-        avg_score > threshold * alert_multiplier
+    pub fn is_pending_confirmation(&self, flow_key: &FlowKey) -> bool {
+        let now = Instant::now();
+        self.detections.get(flow_key).is_some_and(|flow| {
+            let live = flow
+                .hits
+                .iter()
+                .filter(|time| now.duration_since(**time) < self.window_duration)
+                .count();
+            live > 0 && live < flow.required
+        })
     }
 
     pub fn cleanup(&self) {
@@ -60,9 +68,10 @@ impl AttackAggregator {
     }
 
     fn cleanup_at(&self, now: Instant) {
-        self.detections.retain(|_, detections| {
-            detections.retain(|(time, _)| now.duration_since(*time) < self.window_duration);
-            !detections.is_empty()
+        self.detections.retain(|_, flow| {
+            flow.hits
+                .retain(|time| now.duration_since(*time) < self.window_duration);
+            !flow.hits.is_empty()
         });
     }
 }
@@ -71,8 +80,6 @@ impl AttackAggregator {
 mod tests {
     use super::*;
     use crate::domain::data_plane::ip_version::IpVersion;
-
-    const TEST_MULTIPLIER: f32 = 1.2;
 
     fn aggregator() -> AttackAggregator {
         AttackAggregator::new(60, 1024)
@@ -93,16 +100,16 @@ mod tests {
     fn required_three_fires_on_third_hit() {
         let agg = aggregator();
         let key = test_key();
-        assert!(!agg.should_alert(&key, 5.0, 1.0, 3, TEST_MULTIPLIER));
-        assert!(!agg.should_alert(&key, 5.0, 1.0, 3, TEST_MULTIPLIER));
-        assert!(agg.should_alert(&key, 5.0, 1.0, 3, TEST_MULTIPLIER));
+        assert!(!agg.should_alert(&key, 3));
+        assert!(!agg.should_alert(&key, 3));
+        assert!(agg.should_alert(&key, 3));
     }
 
     #[test]
     fn required_one_fires_immediately() {
         let agg = aggregator();
         let key = test_key();
-        assert!(agg.should_alert(&key, 5.0, 1.0, 1, TEST_MULTIPLIER));
+        assert!(agg.should_alert(&key, 1));
     }
 
     #[test]
@@ -110,30 +117,16 @@ mod tests {
         let agg = aggregator();
         let key = test_key();
         for _ in 0..5 {
-            assert!(!agg.should_alert(&key, 5.0, 1.0, 6, TEST_MULTIPLIER));
+            assert!(!agg.should_alert(&key, 6));
         }
-        assert!(agg.should_alert(&key, 5.0, 1.0, 6, TEST_MULTIPLIER));
-    }
-
-    #[test]
-    fn average_score_at_or_below_scaled_threshold_does_not_fire() {
-        let agg = aggregator();
-        let key = test_key();
-        assert!(!agg.should_alert(&key, 1.0, 1.0, 1, TEST_MULTIPLIER));
-    }
-
-    #[test]
-    fn larger_multiplier_raises_the_bar() {
-        let agg = aggregator();
-        let key = test_key();
-        assert!(!agg.should_alert(&key, 2.0, 1.0, 1, 2.5));
+        assert!(agg.should_alert(&key, 6));
     }
 
     #[test]
     fn cleanup_preserves_fresh_entries() {
         let agg = aggregator();
         let key = test_key();
-        agg.should_alert(&key, 5.0, 1.0, 10, TEST_MULTIPLIER);
+        agg.should_alert(&key, 10);
         assert!(agg.detections.contains_key(&key));
         agg.cleanup();
         assert!(agg.detections.contains_key(&key));
@@ -145,10 +138,10 @@ mod tests {
         let key_a = test_key();
         let mut key_b = test_key();
         key_b.dst_port = 81;
-        assert!(!agg.should_alert(&key_a, 5.0, 1.0, 2, TEST_MULTIPLIER));
-        assert!(!agg.should_alert(&key_b, 5.0, 1.0, 2, TEST_MULTIPLIER));
-        assert!(agg.should_alert(&key_a, 5.0, 1.0, 2, TEST_MULTIPLIER));
-        assert!(agg.should_alert(&key_b, 5.0, 1.0, 2, TEST_MULTIPLIER));
+        assert!(!agg.should_alert(&key_a, 2));
+        assert!(!agg.should_alert(&key_b, 2));
+        assert!(agg.should_alert(&key_a, 2));
+        assert!(agg.should_alert(&key_b, 2));
     }
 
     #[test]
@@ -157,11 +150,11 @@ mod tests {
         let key = test_key();
 
         for _ in 0..(MAX_DETECTIONS_PER_FLOW + 10) {
-            agg.should_alert(&key, 5.0, 1.0, 1, TEST_MULTIPLIER);
+            agg.should_alert(&key, 1);
         }
 
         assert_eq!(
-            agg.detections.get(&key).expect("flow entries").len(),
+            agg.detections.get(&key).expect("flow entries").hits.len(),
             MAX_DETECTIONS_PER_FLOW
         );
     }
@@ -173,11 +166,11 @@ mod tests {
         let required = MAX_DETECTIONS_PER_FLOW + 10;
 
         for _ in 0..required - 1 {
-            assert!(!agg.should_alert(&key, 5.0, 1.0, required, TEST_MULTIPLIER));
+            assert!(!agg.should_alert(&key, required));
         }
 
-        assert!(agg.should_alert(&key, 5.0, 1.0, required, TEST_MULTIPLIER));
-        assert_eq!(agg.detections.get(&key).expect("flow entries").len(), required);
+        assert!(agg.should_alert(&key, required));
+        assert_eq!(agg.detections.get(&key).expect("flow entries").hits.len(), required);
     }
 
     #[test]
@@ -186,8 +179,8 @@ mod tests {
         let mut second_key = test_key();
         second_key.dst_port = 81;
 
-        assert!(agg.should_alert(&test_key(), 5.0, 1.0, 1, TEST_MULTIPLIER));
-        assert!(!agg.should_alert(&second_key, 5.0, 1.0, 1, TEST_MULTIPLIER));
+        assert!(agg.should_alert(&test_key(), 1));
+        assert!(!agg.should_alert(&second_key, 1));
         assert_eq!(agg.detections.len(), 1);
     }
 }

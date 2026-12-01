@@ -94,7 +94,6 @@ pub struct DetectionResult {
     pub is_attack: bool,
     pub attack_type: Option<CanonicalAttackType>,
     pub confidence: f32,
-    pub alert_threshold: f32,
     pub ae_score: f32,
     pub anomaly_score: f32,
     pub c2_score: f32,

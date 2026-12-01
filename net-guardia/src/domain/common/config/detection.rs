@@ -35,6 +35,8 @@ pub struct BeaconingConfig {
     pub expiry_secs: u64,
     #[setting(key = "beaconing_alert_cooldown_secs", default = "300")]
     pub alert_cooldown_secs: u64,
+    #[setting(key = "beaconing_connection_channel_capacity", default = "8192")]
+    pub connection_channel_capacity: usize,
 }
 
 #[config_settings(section = "detection")]
@@ -95,6 +97,10 @@ impl BeaconingConfig {
             "detection.beaconing.cv_threshold",
         )?;
         require_config_field(self.max_cache_entries > 0, "detection.beaconing.max_cache_entries")?;
+        require_config_field(
+            self.connection_channel_capacity > 0,
+            "detection.beaconing.connection_channel_capacity",
+        )?;
         require_config_field(
             self.max_timestamps_per_flow > 1,
             "detection.beaconing.max_timestamps_per_flow",
