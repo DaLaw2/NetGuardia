@@ -185,7 +185,8 @@ impl Database {
             CREATE TABLE IF NOT EXISTS login_attempts (
                 username TEXT PRIMARY KEY,
                 failure_count INTEGER NOT NULL DEFAULT 0,
-                locked_until INTEGER
+                locked_until INTEGER,
+                last_failure_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS user_groups (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

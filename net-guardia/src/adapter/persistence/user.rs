@@ -404,10 +404,17 @@ impl Database {
             .duration_since(UNIX_EPOCH)
             .unwrap_or(Duration::ZERO)
             .as_secs();
+        let now_db = now as i64;
+        let lockout_secs_db = LOGIN_LOCKOUT_SECS as i64;
         self.pool
             .conn_mut_and_then({
                 move |conn| {
                     let tx = conn.transaction()?;
+                    tx.execute(
+                        "DELETE FROM login_attempts WHERE (locked_until IS NOT NULL AND locked_until <= ?1) \
+                         OR (locked_until IS NULL AND last_failure_at <= ?1 - ?2)",
+                        params![now_db, lockout_secs_db],
+                    )?;
                     let current_count = match tx.query_row(
                         "SELECT failure_count FROM login_attempts WHERE username = ?1",
                         params![&username],
@@ -425,9 +432,10 @@ impl Database {
                     };
                     let locked_until_db = locked_until.map(encode_login_locked_until).transpose()?;
                     tx.execute(
-                        "INSERT INTO login_attempts (username, failure_count, locked_until) VALUES (?1, ?2, ?3) \
-                         ON CONFLICT(username) DO UPDATE SET failure_count = ?2, locked_until = ?3",
-                        params![&username, count, locked_until_db],
+                        "INSERT INTO login_attempts (username, failure_count, locked_until, last_failure_at) \
+                         VALUES (?1, ?2, ?3, ?4) \
+                         ON CONFLICT(username) DO UPDATE SET failure_count = ?2, locked_until = ?3, last_failure_at = ?4",
+                        params![&username, count, locked_until_db, now_db],
                     )?;
                     tx.commit()?;
                     Ok::<_, Error>((count, locked_until))
@@ -694,13 +702,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn record_login_failure_removes_stale_rows_below_lockout_threshold() {
+        let db = Database::new(":memory:").await.expect("test db");
+        db.pool
+            .conn_and_then(|conn| {
+                conn.execute(
+                    "INSERT INTO login_attempts (username, failure_count, locked_until, last_failure_at) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params!["apikey:stale", 1_i64, Option::<i64>::None, 0_i64],
+                )?;
+                Ok::<(), Error>(())
+            })
+            .await
+            .expect("stale failure row");
+
+        db.record_login_failure("apikey:fresh").await.expect("record failure");
+
+        let remaining = db
+            .pool
+            .conn_and_then(|conn| {
+                Ok::<i64, Error>(conn.query_row(
+                    "SELECT COUNT(*) FROM login_attempts WHERE username = ?1",
+                    params!["apikey:stale"],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .expect("count");
+        assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
     async fn record_login_failure_rejects_negative_persisted_failure_count() {
         let db = Database::new(":memory:").await.expect("test db");
         db.pool
             .conn_and_then(|conn| {
                 conn.execute(
-                    "INSERT INTO login_attempts (username, failure_count, locked_until) VALUES (?1, ?2, ?3)",
-                    params!["alice", -1_i64, Option::<i64>::None],
+                    "INSERT INTO login_attempts (username, failure_count, locked_until, last_failure_at) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params!["alice", -1_i64, Option::<i64>::None, i64::MAX],
                 )?;
                 Ok::<(), Error>(())
             })
