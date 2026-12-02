@@ -9,6 +9,15 @@ loggable! {
         #[error("AF_XDP socket on {ifname} queue {queue_id} started")]
         XskQueueStarted { ifname: String, queue_id: u32 } => tracing::Level::INFO,
 
+        #[error("AF_XDP socket on {ifname} queue {queue_id} is down ({reason}); its traffic passes through the kernel, retrying in {retry_secs}s")]
+        XskQueueRestarting { ifname: String, queue_id: u32, reason: String, retry_secs: u64 } => tracing::Level::WARN,
+
+        #[error("AF_XDP forwarding setup failed: {error}; filtered traffic passes through the kernel")]
+        XskSetupFailed { error: String } => tracing::Level::ERROR,
+
+        #[error("Failed to detach XDP from {interface} after a partial attach: {error}")]
+        XdpDetachFailed { interface: String, error: String } => tracing::Level::ERROR,
+
         #[error("XSK thread shutting down")]
         XSKShutdown => tracing::Level::INFO,
 

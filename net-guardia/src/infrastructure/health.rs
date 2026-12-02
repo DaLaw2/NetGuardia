@@ -315,6 +315,12 @@ impl SystemHealth {
             }
         }
 
+        let ebpf = self.ebpf_health.load();
+        if **ebpf != EbpfHealth::Healthy {
+            status.overall_healthy = false;
+            status.issues.push(ebpf.public_message());
+        }
+
         if metrics.network_stats.ingress.is_none() {
             status.overall_healthy = false;
             status.issues.push("Ingress interface not available".to_string());

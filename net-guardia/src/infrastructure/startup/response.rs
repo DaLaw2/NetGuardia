@@ -55,7 +55,7 @@ pub async fn build_response(
     let email_sender_factory: Arc<dyn EmailSenderFactory> = Arc::new(SmtpClientFactory);
     let (alert_dispatcher, alert_delivery_worker) = AlertDispatcher::new(AlertDeliveryDeps {
         config: foundation.app_config.clone(),
-        telegram: alert_notifier,
+        telegram: alert_notifier.clone(),
         geoip: geoip.clone(),
         email_sender_factory: email_sender_factory.clone(),
         secrets: Some(foundation.secret_store_port.clone()),
@@ -141,6 +141,7 @@ pub async fn build_response(
         rate_limit_owner_runner: Some(rate_limit_owner_runner),
         ttl_scheduler: Some(ttl_scheduler),
         alert_delivery_worker: Some(alert_delivery_worker),
+        alert_notifier,
         geoip,
     })
 }

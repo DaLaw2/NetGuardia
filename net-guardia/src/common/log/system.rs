@@ -53,5 +53,17 @@ loggable! {
 
         #[error("Security engine unavailable — continuing without data plane")]
         EbpfBringupFailed => tracing::Level::ERROR,
+
+        #[error("XDP is not attached on both interfaces; traffic passes through the kernel unfiltered. Retrying attach in {retry_secs}s")]
+        XdpAttachRetryScheduled { retry_secs: u64 } => tracing::Level::WARN,
+
+        #[error("Data plane degraded: {detail}")]
+        DataPlaneDegraded { detail: String } => tracing::Level::WARN,
+
+        #[error("Data plane unavailable: XDP is not attached, traffic passes through the kernel unfiltered")]
+        DataPlaneUnavailable => tracing::Level::ERROR,
+
+        #[error("Data plane healthy: XDP attached on both interfaces and every AF_XDP queue bound")]
+        DataPlaneRecovered => tracing::Level::INFO,
     }
 }

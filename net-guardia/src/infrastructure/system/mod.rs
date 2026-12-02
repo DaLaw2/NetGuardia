@@ -21,6 +21,7 @@ use crate::infrastructure::system::setup::{is_setup_complete, run_setup_wizard, 
 use crate::interface::error::Error;
 use crate::interface::system::system_control::SystemCommandPort;
 
+mod data_plane;
 mod lifecycle;
 mod runtime_start;
 mod setup;

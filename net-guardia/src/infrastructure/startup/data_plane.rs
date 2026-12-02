@@ -6,6 +6,7 @@ use ::log::Log;
 use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::maps::{Array, MapData, ProgramArray};
+use aya::programs::xdp::XdpLinkId;
 use aya::programs::{Xdp, XdpMode};
 use aya_log::EbpfLogger;
 use macros::log;
@@ -19,7 +20,7 @@ use crate::domain::common::config::AppConfig;
 use crate::domain::common::system::health::EbpfHealth;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
-use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime};
+use crate::infrastructure::startup::{DataPlaneRuntime, FoundationRuntime, XdpPrograms};
 use crate::interface::data_plane::dns_filter_api::DnsFilterPort;
 use crate::interface::error::Error;
 
@@ -39,18 +40,18 @@ pub fn build_data_plane(foundation: &FoundationRuntime) -> (DataPlaneRuntime, Ar
 fn build_ebpf_runtime(foundation: &FoundationRuntime) -> DataPlaneRuntime {
     match try_build_ebpf(&foundation.app_config) {
         Ok(build) => DataPlaneRuntime {
-            ingress_ebpf: Some(build.ingress),
-            egress_ebpf: Some(build.egress),
-            _ingress_program_array: Some(build.program_array),
+            xdp: Some(XdpPrograms {
+                ingress: build.ingress,
+                egress: build.egress,
+                _ingress_program_array: build.program_array,
+            }),
             ebpf_services: Arc::new(build.services),
         },
         Err(_) => {
             log!(SystemLog::EbpfBringupFailed);
             foundation.ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
             DataPlaneRuntime {
-                ingress_ebpf: None,
-                egress_ebpf: None,
-                _ingress_program_array: None,
+                xdp: None,
                 ebpf_services: Arc::new(EbpfServices::unavailable(foundation.app_config.clone())),
             }
         }
@@ -64,6 +65,9 @@ fn try_build_ebpf(app_config: &Arc<ArcSwap<AppConfig>>) -> Result<EbpfBuild, Err
     let config = app_config.load();
     let pipeline = configure_ingress_pipeline(&mut ingress, &config.pipeline.ingress)?;
     drop(config);
+    entry_program(&mut egress)?
+        .load()
+        .map_err(EbpfError::LoadProgramFailed)?;
 
     let services = EbpfServices::new(app_config.clone(), &mut ingress, &mut egress)?;
 
@@ -88,13 +92,16 @@ pub(crate) fn ebpf_object(name: &str) -> Result<&'static [u8], Error> {
     Ok(bytes)
 }
 
-pub(crate) fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<ProgramArray<MapData>, Error> {
-    let entry: &mut Xdp = ebpf
+fn entry_program(ebpf: &mut Ebpf) -> Result<&mut Xdp, Error> {
+    Ok(ebpf
         .program_mut("net_guardia")
         .ok_or(EbpfError::ProgramNotFound)?
         .try_into()
-        .map_err(EbpfError::GetProgramFailed)?;
-    entry.load().map_err(EbpfError::LoadProgramFailed)?;
+        .map_err(EbpfError::GetProgramFailed)?)
+}
+
+pub(crate) fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<ProgramArray<MapData>, Error> {
+    entry_program(ebpf)?.load().map_err(EbpfError::LoadProgramFailed)?;
 
     let pa_map = ebpf.take_map("PROGRAM_ARRAY").ok_or(EbpfError::MapNotFound)?;
     let mut program_array = ProgramArray::try_from(pa_map).map_err(EbpfError::MapOperationError)?;
@@ -173,35 +180,35 @@ pub fn set_memory_limit() -> Result<(), Error> {
     Ok(())
 }
 
-pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str, already_loaded: bool) -> Result<String, Error> {
-    let xdp: &mut Xdp = ebpf
-        .program_mut("net_guardia")
-        .ok_or(EbpfError::ProgramNotFound)?
-        .try_into()
-        .map_err(EbpfError::GetProgramFailed)?;
-    if !already_loaded {
-        xdp.load().map_err(EbpfError::LoadProgramFailed)?;
-    }
+pub fn attach_xdp(ebpf: &mut Ebpf, ifname: &str) -> Result<(String, XdpLinkId), Error> {
+    let xdp = entry_program(ebpf)?;
     let interface = CString::new(ifname).map_err(|_| EbpfError::InvalidInterfaceName(ifname.to_string()))?;
     match xdp.attach(&interface, XdpMode::Driver) {
-        Ok(_) => {
+        Ok(link_id) => {
             log!(EbpfLog::XdpAttachedNative(ifname.to_string()));
-            return Ok("drv".to_string());
+            return Ok(("drv".to_string(), link_id));
         }
         Err(drv_err) => {
             log!(EbpfLog::XdpDrvModeFailed(ifname.to_string(), drv_err.to_string()));
         }
     }
     match xdp.attach(&interface, XdpMode::Skb) {
-        Ok(_) => {
+        Ok(link_id) => {
             log!(EbpfLog::XdpAttachedSkb(ifname.to_string()));
-            Ok("skb".to_string())
+            Ok(("skb".to_string(), link_id))
         }
         Err(skb_err) => {
             log!(EbpfLog::XdpAttachFailed(ifname.to_string(), skb_err.to_string()));
             Err(EbpfError::AttachProgramFailed(skb_err))?
         }
     }
+}
+
+pub fn detach_xdp(ebpf: &mut Ebpf, link_id: XdpLinkId) -> Result<(), Error> {
+    entry_program(ebpf)?
+        .detach(link_id)
+        .map_err(EbpfError::DetachProgramFailed)?;
+    Ok(())
 }
 
 pub fn aya_log_init(ingress_ebpf: &mut Ebpf, egress_ebpf: &mut Ebpf) -> Result<(), Error> {

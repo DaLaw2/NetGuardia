@@ -46,6 +46,7 @@ use crate::infrastructure::suricata_manager::SuricataManager;
 use crate::interface::detection::geo_lookup::GeoLookup;
 use crate::interface::error::Error;
 use crate::interface::identity::api_key_hasher::ApiKeyHasher;
+use crate::interface::response::notification::AlertNotifier;
 use crate::interface::system::secret_store::SecretStorePort;
 use crate::interface::system::system_control::BootTimeQuery;
 
@@ -99,9 +100,13 @@ pub struct EventChannels {
 
 pub struct DataPlaneRuntime {
     pub ebpf_services: Arc<EbpfServices>,
-    pub ingress_ebpf: Option<Ebpf>,
-    pub egress_ebpf: Option<Ebpf>,
-    pub _ingress_program_array: Option<ProgramArray<MapData>>,
+    pub xdp: Option<XdpPrograms>,
+}
+
+pub struct XdpPrograms {
+    pub ingress: Ebpf,
+    pub egress: Ebpf,
+    pub _ingress_program_array: ProgramArray<MapData>,
 }
 
 pub struct IdentityRuntime {
@@ -137,6 +142,7 @@ pub struct ResponseRuntime {
     pub rate_limit_owner_runner: Option<RateLimitOwnerRunner>,
     pub ttl_scheduler: Option<TtlScheduler>,
     pub alert_delivery_worker: Option<AlertDeliveryWorker>,
+    pub alert_notifier: Option<Arc<dyn AlertNotifier>>,
     pub geoip: Option<Arc<dyn GeoLookup>>,
 }
 

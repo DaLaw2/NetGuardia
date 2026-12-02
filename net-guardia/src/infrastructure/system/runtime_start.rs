@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use macros::log;
 use sd_notify::NotifyState;
-use tokio::sync::Semaphore;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::time::interval;
 
 use crate::adapter::model_change_source::NotifyModelChangeSource;
@@ -25,7 +25,6 @@ use crate::core::inference::drift_detector::run_drift_monitor;
 use crate::core::inference::model_watcher::ModelWatcher;
 use crate::core::reporting::stats_aggregator::StatsAggregator;
 use crate::domain::common::event::DetectionEvent;
-use crate::domain::common::system::health::EbpfHealth;
 use crate::domain::detection::flow_observation::FlowObservation;
 use crate::domain::detection::log::MLLog;
 use crate::domain::detection::model_files::{MODELS_DIR, STAGING_SUBDIR};
@@ -33,7 +32,8 @@ use crate::domain::response::log::SoarLog;
 use crate::infrastructure::audit_logger::AuditLogger;
 use crate::infrastructure::http_server::{self, HttpServerParams};
 use crate::infrastructure::staging_cleanup;
-use crate::infrastructure::startup::{self, SystemRuntime};
+use crate::infrastructure::startup;
+use crate::infrastructure::system::data_plane::{DataPlaneHealthMonitor, XdpBringup};
 use crate::infrastructure::system::{ShutdownHandle, ShutdownMode, System};
 use crate::interface::error::Error;
 use crate::interface::reporting::report_snapshot::ReportSnapshotRepo;
@@ -44,27 +44,50 @@ use crate::interface::system::http_runtime::{ForceHttpsFlag, ReadyFlag, SetupCom
 
 pub async fn start_data_plane(system: &mut System) -> Result<(), Error> {
     let runtime = system.runtime_mut()?;
-    if let (Some(ingress), Some(egress)) = (
-        runtime.data_plane.ingress_ebpf.as_mut(),
-        runtime.data_plane.egress_ebpf.as_mut(),
-    ) {
-        if startup::data_plane::aya_log_init(ingress, egress).is_err() {
-            log!(SystemLog::EbpfBringupFailed);
+    let attached = Arc::new(AtomicBool::new(false));
+    let services = runtime.data_plane.ebpf_services.clone();
+    let mut monitor = DataPlaneHealthMonitor::new(
+        attached.clone(),
+        services.xsk_manager.clone(),
+        runtime.foundation.ebpf_health.clone(),
+        runtime.foundation.readiness.clone(),
+        runtime.foundation.database.clone() as Arc<dyn AuditRepo>,
+        runtime.response.alert_notifier.clone(),
+    );
+
+    let bringup = match runtime.data_plane.xdp.take() {
+        Some(mut programs) => {
+            if startup::data_plane::aya_log_init(&mut programs.ingress, &mut programs.egress).is_err() {
+                log!(SystemLog::EbpfBringupFailed);
+            }
+            startup::data_plane::set_memory_limit()?;
+            let cfg = runtime.foundation.app_config.load();
+            let mut bringup = XdpBringup {
+                programs,
+                services,
+                packet_sink: runtime.detection.inference_runtime.ml_engine.packet_sink(),
+                runtime_state: runtime.foundation.runtime_state.clone(),
+                attached,
+                ingress_ifname: cfg.ebpf.ingress_ifname.clone(),
+                egress_ifname: cfg.ebpf.egress_ifname.clone(),
+            };
+            drop(cfg);
+            let forwarding = bringup.attach();
+            if forwarding {
+                bringup.start_forwarding().await;
+            }
+            Some((bringup, forwarding))
         }
-        attach_ebpf(runtime)?;
-    }
+        None => None,
+    };
 
-    let packet_sink = runtime.detection.inference_runtime.ml_engine.packet_sink();
-    if runtime.data_plane.ebpf_services.clone().run(packet_sink).await.is_err() {
-        log!(SystemLog::EbpfBringupFailed);
-        runtime.foundation.ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
+    monitor.evaluate();
+    if let Some((bringup, forwarding)) = bringup {
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let handle = tokio::spawn(bringup.hold(forwarding, shutdown_rx));
+        system.lifecycle.graceful("xdp_bringup", shutdown_tx, handle);
     }
-
-    runtime
-        .foundation
-        .readiness
-        .ebpf_attached
-        .store(runtime.data_plane.ingress_ebpf.is_some(), Ordering::SeqCst);
+    system.lifecycle.spawn("data_plane_health", monitor.run());
     Ok(())
 }
 
@@ -410,38 +433,4 @@ pub fn start_external(system: &mut System, suricata_detection_tx: Sender<Detecti
     if let Some(handle) = SuricataMonitor::new(app_config, suricata_detection_tx).start() {
         system.lifecycle.track("suricata_monitor", handle);
     }
-}
-
-fn attach_ebpf(runtime: &mut SystemRuntime) -> Result<(), Error> {
-    startup::data_plane::set_memory_limit()?;
-    let cfg = runtime.foundation.app_config.load();
-    let ingress_ifname = cfg.ebpf.ingress_ifname.clone();
-    let egress_ifname = cfg.ebpf.egress_ifname.clone();
-    drop(cfg);
-
-    let (ingress, egress) = match (
-        runtime.data_plane.ingress_ebpf.as_mut(),
-        runtime.data_plane.egress_ebpf.as_mut(),
-    ) {
-        (Some(i), Some(e)) => (i, e),
-        _ => return Ok(()),
-    };
-
-    let ingress_result = startup::data_plane::attach_xdp(ingress, &ingress_ifname, true);
-    let egress_result = startup::data_plane::attach_xdp(egress, &egress_ifname, false);
-
-    match (ingress_result, egress_result) {
-        (Ok(ingress_mode), Ok(egress_mode)) => {
-            let mut next_state = (**runtime.foundation.runtime_state.load()).clone();
-            next_state.xdp.ingress_mode = ingress_mode;
-            next_state.xdp.egress_mode = egress_mode;
-            runtime.foundation.runtime_state.store(Arc::new(next_state));
-        }
-        _ => {
-            log!(SystemLog::EbpfBringupFailed);
-            runtime.foundation.ebpf_health.store(Arc::new(EbpfHealth::Unavailable));
-        }
-    }
-
-    Ok(())
 }

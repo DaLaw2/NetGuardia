@@ -15,16 +15,66 @@ pub struct SystemHealthMetrics {
     pub ebpf: EbpfHealth,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QueueCoverage {
+    pub bound_mask: u64,
+    pub total: u32,
+}
+
+impl QueueCoverage {
+    fn bound(&self) -> u32 {
+        self.bound_mask.count_ones()
+    }
+
+    fn is_complete(&self) -> bool {
+        self.total > 0 && self.bound() == self.total
+    }
+
+    pub fn describe(&self, direction: &str) -> String {
+        let unbound: Vec<String> = (0..self.total)
+            .filter(|queue_id| self.bound_mask & 1u64.checked_shl(*queue_id).unwrap_or(0) == 0)
+            .map(|queue_id| queue_id.to_string())
+            .collect();
+        if self.total == 0 {
+            format!("{direction} forwarding not set up")
+        } else if unbound.is_empty() {
+            format!("{direction} {}/{} queues inspected", self.bound(), self.total)
+        } else {
+            format!(
+                "{direction} {}/{} queues inspected (unbound: {})",
+                self.bound(),
+                self.total,
+                unbound.join(", ")
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EbpfHealth {
     Healthy,
+    Degraded {
+        ingress: QueueCoverage,
+        egress: QueueCoverage,
+    },
     Unavailable,
 }
 
 impl EbpfHealth {
+    pub fn derive(attached: bool, ingress: QueueCoverage, egress: QueueCoverage) -> Self {
+        if !attached {
+            Self::Unavailable
+        } else if ingress.is_complete() && egress.is_complete() {
+            Self::Healthy
+        } else {
+            Self::Degraded { ingress, egress }
+        }
+    }
+
     pub fn public_status(&self) -> &'static str {
         match self {
             Self::Healthy => "running",
+            Self::Degraded { .. } => "degraded",
             Self::Unavailable => "unavailable",
         }
     }
@@ -32,14 +82,20 @@ impl EbpfHealth {
     fn public_state(&self) -> &'static str {
         match self {
             Self::Healthy => "healthy",
+            Self::Degraded { .. } => "degraded",
             Self::Unavailable => "unavailable",
         }
     }
 
-    fn public_message(&self) -> &'static str {
+    pub fn public_message(&self) -> String {
         match self {
-            Self::Healthy => "Security engine is active.",
-            Self::Unavailable => "Security engine is unavailable.",
+            Self::Healthy => "Security engine is active.".to_string(),
+            Self::Degraded { ingress, egress } => format!(
+                "Security engine is filtering; {}, {}.",
+                ingress.describe("ingress"),
+                egress.describe("egress")
+            ),
+            Self::Unavailable => "Security engine is unavailable.".to_string(),
         }
     }
 }
@@ -52,7 +108,7 @@ impl Serialize for EbpfHealth {
         let mut state = serializer.serialize_struct("EbpfHealth", 3)?;
         state.serialize_field("state", self.public_state())?;
         state.serialize_field("status", self.public_status())?;
-        state.serialize_field("message", self.public_message())?;
+        state.serialize_field("message", &self.public_message())?;
         state.end()
     }
 }
@@ -121,4 +177,52 @@ pub struct SystemHealthStatus {
     pub overall_healthy: bool,
     pub issues: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coverage(bound_mask: u64, total: u32) -> QueueCoverage {
+        QueueCoverage { bound_mask, total }
+    }
+
+    #[test]
+    fn attached_with_every_queue_bound_is_healthy() {
+        assert_eq!(
+            EbpfHealth::derive(true, coverage(0b1111, 4), coverage(0b11, 2)),
+            EbpfHealth::Healthy
+        );
+    }
+
+    #[test]
+    fn attached_with_unbound_queues_is_degraded() {
+        let degraded = EbpfHealth::derive(true, coverage(0b1011, 4), coverage(0b11, 2));
+        assert_eq!(
+            degraded,
+            EbpfHealth::Degraded {
+                ingress: coverage(0b1011, 4),
+                egress: coverage(0b11, 2),
+            }
+        );
+        assert_eq!(
+            degraded.public_message(),
+            "Security engine is filtering; ingress 3/4 queues inspected (unbound: 2), egress 2/2 queues inspected."
+        );
+        assert_eq!(
+            EbpfHealth::derive(true, coverage(0, 0), coverage(0, 0)),
+            EbpfHealth::Degraded {
+                ingress: coverage(0, 0),
+                egress: coverage(0, 0),
+            }
+        );
+    }
+
+    #[test]
+    fn not_attached_is_unavailable() {
+        assert_eq!(
+            EbpfHealth::derive(false, coverage(0b1111, 4), coverage(0b11, 2)),
+            EbpfHealth::Unavailable
+        );
+    }
 }
