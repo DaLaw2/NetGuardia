@@ -76,15 +76,19 @@ fn try_build_ebpf(app_config: &Arc<ArcSwap<AppConfig>>) -> Result<EbpfBuild, Err
 }
 
 fn load_ebpf(name: &str) -> Result<Ebpf, Error> {
+    Ok(Ebpf::load(ebpf_object(name)?).map_err(EbpfError::EbpfNotFound)?)
+}
+
+pub(crate) fn ebpf_object(name: &str) -> Result<&'static [u8], Error> {
     let bytes = match name {
         "ingress" => aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/net-guardia-ingress")),
         "egress" => aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/net-guardia-egress")),
         _ => Err(EbpfError::ProgramNotFound)?,
     };
-    Ok(Ebpf::load(bytes).map_err(EbpfError::EbpfNotFound)?)
+    Ok(bytes)
 }
 
-fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<ProgramArray<MapData>, Error> {
+pub(crate) fn configure_ingress_pipeline(ebpf: &mut Ebpf, stages: &[String]) -> Result<ProgramArray<MapData>, Error> {
     let entry: &mut Xdp = ebpf
         .program_mut("net_guardia")
         .ok_or(EbpfError::ProgramNotFound)?

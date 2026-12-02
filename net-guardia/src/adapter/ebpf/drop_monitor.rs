@@ -204,7 +204,7 @@ pub async fn start_consumer(ring_buf: RingBuf<MapData>, monitor: Arc<DropMonitor
     shutdown_tx
 }
 
-fn raw_drop_event_from_bytes(bytes: &[u8]) -> Option<RawDropEvent> {
+pub(super) fn raw_drop_event_from_bytes(bytes: &[u8]) -> Option<RawDropEvent> {
     if bytes.len() < size_of::<RawDropEvent>() {
         return None;
     }

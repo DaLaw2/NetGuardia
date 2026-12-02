@@ -2508,6 +2508,7 @@ dependencies = [
  "crossbeam",
  "dashmap",
  "dotenvy",
+ "etherparse",
  "futures-util",
  "hkdf",
  "hmac",
