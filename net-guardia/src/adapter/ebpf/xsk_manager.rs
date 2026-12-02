@@ -1,12 +1,15 @@
+use std::any::Any;
 use std::ffi::CString;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::num::NonZero;
 use std::os::fd::AsRawFd;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use aya::Ebpf;
@@ -24,6 +27,8 @@ use crate::adapter::ebpf::frame_mirror::FrameMirror;
 use crate::common::error::system::SystemError;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::config::ebpf::EbpfConfig;
+use crate::domain::common::system::backoff::Backoff;
+use crate::domain::common::system::health::QueueCoverage;
 use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::error::EbpfError;
 use crate::domain::data_plane::log::EbpfLog;
@@ -61,10 +66,40 @@ impl BufferPool {
     }
 }
 
+const QUEUE_RETRY_INITIAL: Duration = Duration::from_secs(1);
+const QUEUE_RETRY_MAX: Duration = Duration::from_secs(60);
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+struct QueueStatus {
+    total: AtomicU32,
+    bound: AtomicU64,
+}
+
+impl QueueStatus {
+    fn coverage(&self) -> QueueCoverage {
+        QueueCoverage {
+            bound_mask: self.bound.load(Ordering::Acquire),
+            total: self.total.load(Ordering::Acquire),
+        }
+    }
+
+    fn set_bound(&self, queue_id: u32, bound: bool) {
+        let bit = 1u64.checked_shl(queue_id).unwrap_or(0);
+        if bound {
+            self.bound.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            self.bound.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
+}
+
 pub struct XskManager {
     app_config: Arc<ArcSwap<AppConfig>>,
     ingress_xsk_map: Mutex<Option<XskMap<MapData>>>,
     egress_xsk_map: Mutex<Option<XskMap<MapData>>>,
+    ingress_status: Arc<QueueStatus>,
+    egress_status: Arc<QueueStatus>,
 }
 
 impl XskManager {
@@ -85,6 +120,8 @@ impl XskManager {
             app_config,
             ingress_xsk_map: Mutex::new(Some(ingress_xsk_map)),
             egress_xsk_map: Mutex::new(Some(egress_xsk_map)),
+            ingress_status: Arc::default(),
+            egress_status: Arc::default(),
         })
     }
 
@@ -93,11 +130,17 @@ impl XskManager {
             app_config,
             ingress_xsk_map: Mutex::new(None),
             egress_xsk_map: Mutex::new(None),
+            ingress_status: Arc::default(),
+            egress_status: Arc::default(),
         }
     }
 
+    pub fn coverage(&self) -> (QueueCoverage, QueueCoverage) {
+        (self.ingress_status.coverage(), self.egress_status.coverage())
+    }
+
     pub fn run(
-        &self,
+        self: &Arc<Self>,
         sink: Option<Arc<dyn PacketSink>>,
         shutdowns: &SegQueue<oneshot::Sender<()>>,
     ) -> Result<(), Error> {
@@ -107,6 +150,11 @@ impl XskManager {
 
         let config = self.app_config.load_full();
         let network = config.ebpf.clone();
+        let ingress_queues = rx_queue_count(&network.ingress_ifname)?;
+        let egress_queues = rx_queue_count(&network.egress_ifname)?;
+        self.ingress_status.total.store(ingress_queues, Ordering::Release);
+        self.egress_status.total.store(egress_queues, Ordering::Release);
+
         let mirror = if config.suricata.enabled {
             let (mirror, shutdown) = FrameMirror::start(config.suricata.mirror_interface.clone())?;
             shutdowns.push(shutdown);
@@ -114,46 +162,91 @@ impl XskManager {
         } else {
             None
         };
-        let ingress_queues = rx_queue_count(&network.ingress_ifname)?;
-        let egress_queues = rx_queue_count(&network.egress_ifname)?;
 
         let ingress_tx: Vec<_> = (0..ingress_queues).map(|_| bounded(network.channel_size)).collect();
         let egress_tx: Vec<_> = (0..egress_queues).map(|_| bounded(network.channel_size)).collect();
 
         for queue_id in 0..ingress_queues {
-            let pair = XskPair::new(
-                network.clone(),
+            let forward = (
+                egress_tx[(queue_id % egress_queues) as usize].0.clone(),
+                ingress_tx[queue_id as usize].1.clone(),
+            );
+            let worker = QueueWorker {
+                direction: Direction::Ingress,
                 queue_id,
-                &network.ingress_ifname,
-                Direction::Ingress,
-                sink.clone(),
-                mirror.clone(),
-            )?;
-            self.register(&self.ingress_xsk_map, queue_id, &pair)?;
-            let forward_to = egress_tx[(queue_id % egress_queues) as usize].0.clone();
-            shutdowns.push(pair.run(forward_to, ingress_tx[queue_id as usize].1.clone())?);
-            log!(EbpfLog::XskQueueStarted(network.ingress_ifname.clone(), queue_id));
+                config: network.clone(),
+                sink: sink.clone(),
+                mirror: mirror.clone(),
+            };
+            shutdowns.push(self.spawn_queue(worker, forward));
         }
 
         for queue_id in 0..egress_queues {
-            let pair = XskPair::new(
-                network.clone(),
+            let forward = (
+                ingress_tx[(queue_id % ingress_queues) as usize].0.clone(),
+                egress_tx[queue_id as usize].1.clone(),
+            );
+            let worker = QueueWorker {
+                direction: Direction::Egress,
                 queue_id,
-                &network.egress_ifname,
-                Direction::Egress,
-                sink.clone(),
-                mirror.clone(),
-            )?;
-            self.register(&self.egress_xsk_map, queue_id, &pair)?;
-            let forward_to = ingress_tx[(queue_id % ingress_queues) as usize].0.clone();
-            shutdowns.push(pair.run(forward_to, egress_tx[queue_id as usize].1.clone())?);
-            log!(EbpfLog::XskQueueStarted(network.egress_ifname.clone(), queue_id));
+                config: network.clone(),
+                sink: sink.clone(),
+                mirror: mirror.clone(),
+            };
+            shutdowns.push(self.spawn_queue(worker, forward));
         }
 
         Ok(())
     }
 
-    fn register(&self, map: &Mutex<Option<XskMap<MapData>>>, queue_id: u32, pair: &XskPair) -> Result<(), Error> {
+    fn spawn_queue(
+        self: &Arc<Self>,
+        worker: QueueWorker,
+        (forward_tx, forward_rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>),
+    ) -> oneshot::Sender<()> {
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let queue = SupervisedQueue {
+            ifname: worker.ifname().to_string(),
+            queue_id: worker.queue_id,
+            status: self.status(worker.direction).clone(),
+        };
+        let manager = Arc::clone(self);
+        let mut bind = move || -> Result<XskPair, Error> {
+            let pair = worker.bind()?;
+            manager.register(worker.direction, worker.queue_id, &pair)?;
+            Ok(pair)
+        };
+        let first = queue.bind(&mut bind);
+        let status = queue.status.clone();
+        let queue_id = queue.queue_id;
+        let thread_name = format!("xsk-{}-{}", queue.ifname, queue_id);
+        let spawned = thread::Builder::new().name(thread_name.clone()).spawn(move || {
+            let mut stop = StopSignal::new(shutdown_rx);
+            let backoff = Backoff::new(QUEUE_RETRY_INITIAL, QUEUE_RETRY_MAX);
+            supervise(&queue, first, &mut stop, backoff, bind, |mut pair: XskPair, stop| {
+                pair.poll(&forward_tx, &forward_rx, stop)
+            });
+            log!(EbpfLog::XSKShutdown);
+        });
+        if let Err(e) = spawned {
+            status.set_bound(queue_id, false);
+            log!(EbpfLog::ThreadSpawnFailed(thread_name, e.to_string()));
+        }
+        shutdown_tx
+    }
+
+    fn status(&self, direction: Direction) -> &Arc<QueueStatus> {
+        match direction {
+            Direction::Ingress => &self.ingress_status,
+            Direction::Egress => &self.egress_status,
+        }
+    }
+
+    fn register(&self, direction: Direction, queue_id: u32, pair: &XskPair) -> Result<(), Error> {
+        let map = match direction {
+            Direction::Ingress => &self.ingress_xsk_map,
+            Direction::Egress => &self.egress_xsk_map,
+        };
         let mut guard = map.lock();
         let xsk_map = guard.as_mut().ok_or(EbpfError::NotLoaded)?;
         xsk_map
@@ -161,6 +254,128 @@ impl XskManager {
             .map_err(EbpfError::AfXdpSetFailed)?;
         Ok(())
     }
+}
+
+struct QueueWorker {
+    direction: Direction,
+    queue_id: u32,
+    config: EbpfConfig,
+    sink: Option<Arc<dyn PacketSink>>,
+    mirror: Option<Arc<FrameMirror>>,
+}
+
+impl QueueWorker {
+    fn ifname(&self) -> &str {
+        match self.direction {
+            Direction::Ingress => &self.config.ingress_ifname,
+            Direction::Egress => &self.config.egress_ifname,
+        }
+    }
+
+    fn bind(&self) -> Result<XskPair, Error> {
+        XskPair::new(
+            self.config.clone(),
+            self.queue_id,
+            self.ifname(),
+            self.direction,
+            self.sink.clone(),
+            self.mirror.clone(),
+        )
+    }
+}
+
+struct SupervisedQueue {
+    ifname: String,
+    queue_id: u32,
+    status: Arc<QueueStatus>,
+}
+
+impl SupervisedQueue {
+    fn bind<T>(&self, bind: &mut impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+        let worker = bind()?;
+        self.status.set_bound(self.queue_id, true);
+        log!(EbpfLog::XskQueueStarted(self.ifname.clone(), self.queue_id));
+        Ok(worker)
+    }
+}
+
+struct StopSignal {
+    rx: oneshot::Receiver<()>,
+    stopped: bool,
+}
+
+impl StopSignal {
+    fn new(rx: oneshot::Receiver<()>) -> Self {
+        Self { rx, stopped: false }
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        if !self.stopped {
+            self.stopped = !matches!(self.rx.try_recv(), Err(TryRecvError::Empty));
+        }
+        self.stopped
+    }
+
+    fn sleep(&mut self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        while !self.is_stopped() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            thread::sleep(remaining.min(STOP_POLL_INTERVAL));
+        }
+        true
+    }
+}
+
+fn supervise<T>(
+    queue: &SupervisedQueue,
+    first: Result<T, Error>,
+    stop: &mut StopSignal,
+    mut backoff: Backoff,
+    mut bind: impl FnMut() -> Result<T, Error>,
+    mut run: impl FnMut(T, &mut StopSignal),
+) {
+    let mut attempt = first;
+    loop {
+        let failure = match attempt {
+            Ok(worker) => {
+                let started = Instant::now();
+                let outcome = panic::catch_unwind(AssertUnwindSafe(|| run(worker, stop)));
+                queue.status.set_bound(queue.queue_id, false);
+                match outcome {
+                    Ok(()) => break,
+                    Err(payload) => {
+                        if started.elapsed() >= backoff.max() {
+                            backoff.reset();
+                        }
+                        format!("worker panicked: {}", panic_message(payload.as_ref()))
+                    }
+                }
+            }
+            Err(e) => e.to_string(),
+        };
+        let delay = backoff.next_delay();
+        log!(EbpfLog::XskQueueRestarting(
+            queue.ifname.clone(),
+            queue.queue_id,
+            failure,
+            delay.as_secs()
+        ));
+        if stop.sleep(delay) {
+            break;
+        }
+        attempt = queue.bind(&mut bind);
+    }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload")
 }
 
 fn rx_queue_count(ifname: &str) -> Result<u32, Error> {
@@ -179,7 +394,7 @@ fn rx_queue_count(ifname: &str) -> Result<u32, Error> {
     Ok(count)
 }
 
-pub struct XskPair {
+struct XskPair {
     direction: Direction,
     umem: Arc<Umem>,
     fill_queue: FillQueue,
@@ -199,7 +414,7 @@ pub struct XskPair {
 }
 
 impl XskPair {
-    pub fn new(
+    fn new(
         config: EbpfConfig,
         queue_id: u32,
         rx_ifname: &str,
@@ -284,74 +499,45 @@ impl XskPair {
         Ok(xsk_pair)
     }
 
-    pub fn run(
-        mut self,
-        forward_tx: Sender<Vec<u8>>,
-        forward_rx: Receiver<Vec<u8>>,
-    ) -> Result<oneshot::Sender<()>, EbpfError> {
-        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    fn poll(&mut self, forward_tx: &Sender<Vec<u8>>, forward_rx: &Receiver<Vec<u8>>, stop: &mut StopSignal) {
+        let mut idle_count: u32 = 0;
+        let mut buffer_pool = BufferPool::new(self.buffer_pool_capacity, self.packet_buffer_size);
+        let mut comp_descs = vec![FrameDesc::default(); self.completion_batch_size];
+        let mut rx_descs = vec![FrameDesc::default(); self.rx_batch_size];
 
-        let thread_name = format!("xsk-{:?}", self.direction);
+        while !stop.is_stopped() {
+            let mut total_activity = 0;
 
-        thread::Builder::new()
-            .name(thread_name.clone())
-            .spawn(move || {
-                let mut shutdown_rx = Some(shutdown_rx);
-                let mut idle_count: u32 = 0;
-                let mut buffer_pool = BufferPool::new(self.buffer_pool_capacity, self.packet_buffer_size);
-                let mut comp_descs = vec![FrameDesc::default(); self.completion_batch_size];
-                let mut rx_descs = vec![FrameDesc::default(); self.rx_batch_size];
+            match self.process_comp_queue(&mut comp_descs) {
+                Ok(count) => total_activity += count,
+                Err(e) => log!(EbpfLog::CompQueueError(format!("{:?}", e))),
+            }
 
-                loop {
-                    if let Some(ref mut rx) = shutdown_rx {
-                        match rx.try_recv() {
-                            Ok(_) | Err(TryRecvError::Closed) => {
-                                break;
-                            }
-                            Err(TryRecvError::Empty) => {}
-                        }
-                    }
+            match self.process_rx_queue(forward_tx, &mut buffer_pool, &mut rx_descs) {
+                Ok(count) => total_activity += count,
+                Err(e) => log!(EbpfLog::RXQueueError(format!("{:?}", e))),
+            }
 
-                    let mut total_activity = 0;
+            match self.process_tx_queue(forward_rx, &mut buffer_pool, &mut comp_descs) {
+                Ok(count) => total_activity += count,
+                Err(e) => log!(EbpfLog::TXQueueError(format!("{:?}", e))),
+            }
 
-                    match self.process_comp_queue(&mut comp_descs) {
-                        Ok(count) => total_activity += count,
-                        Err(e) => log!(EbpfLog::CompQueueError(format!("{:?}", e))),
-                    }
+            if total_activity == 0 {
+                idle_count = idle_count.saturating_add(1);
+            } else {
+                idle_count = 0;
+            }
 
-                    match self.process_rx_queue(&forward_tx, &mut buffer_pool, &mut rx_descs) {
-                        Ok(count) => total_activity += count,
-                        Err(e) => log!(EbpfLog::RXQueueError(format!("{:?}", e))),
-                    }
-
-                    match self.process_tx_queue(&forward_rx, &mut buffer_pool, &mut comp_descs) {
-                        Ok(count) => total_activity += count,
-                        Err(e) => log!(EbpfLog::TXQueueError(format!("{:?}", e))),
-                    }
-
-                    if total_activity == 0 {
-                        idle_count = idle_count.saturating_add(1);
-                    } else {
-                        idle_count = 0;
-                    }
-
-                    if idle_count > 0 {
-                        let sleep_us = match idle_count {
-                            1..=10 => 1,
-                            11..=100 => 10,
-                            _ => 100,
-                        };
-                        thread::sleep(Duration::from_micros(sleep_us));
-                    }
-                }
-
-                log!(EbpfLog::XSKShutdown);
-            })
-            .map(|_| shutdown_tx)
-            .map_err(|e| {
-                log!(EbpfLog::ThreadSpawnFailed(thread_name.clone(), e.to_string()));
-                EbpfError::ThreadSpawnFailed(e)
-            })
+            if idle_count > 0 {
+                let sleep_us = match idle_count {
+                    1..=10 => 1,
+                    11..=100 => 10,
+                    _ => 100,
+                };
+                thread::sleep(Duration::from_micros(sleep_us));
+            }
+        }
     }
 
     fn process_comp_queue(&mut self, comp_descs: &mut [FrameDesc]) -> Result<usize, EbpfError> {
@@ -500,4 +686,68 @@ fn current_timestamp_us() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_micros() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn panicking_queue_worker_is_reported_unbound_and_bound_again() {
+        let status = Arc::new(QueueStatus::default());
+        status.total.store(1, Ordering::Release);
+        let queue = SupervisedQueue {
+            ifname: "test0".to_string(),
+            queue_id: 0,
+            status: status.clone(),
+        };
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (bound_at_bind_tx, bound_at_bind_rx) = mpsc::channel();
+        let (running_tx, running_rx) = mpsc::channel();
+        let bind_status = status.clone();
+        let mut bind = move || -> Result<(), Error> {
+            bound_at_bind_tx.send(bind_status.coverage().bound_mask).ok();
+            Ok(())
+        };
+        let first = queue.bind(&mut bind);
+        let supervisor = thread::spawn(move || {
+            let mut stop = StopSignal::new(shutdown_rx);
+            let backoff = Backoff::new(Duration::from_millis(1), Duration::from_millis(1));
+            let mut runs = 0;
+            supervise(&queue, first, &mut stop, backoff, bind, |(), stop| {
+                runs += 1;
+                if runs == 1 {
+                    panic!("injected worker failure");
+                }
+                running_tx.send(()).ok();
+                while !stop.is_stopped() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            });
+        });
+
+        running_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker should be restarted after the panic");
+        assert_eq!(bound_at_bind_rx.try_iter().collect::<Vec<_>>(), vec![0, 0]);
+        assert_eq!(
+            status.coverage(),
+            QueueCoverage {
+                bound_mask: 1,
+                total: 1
+            }
+        );
+
+        shutdown_tx.send(()).ok();
+        supervisor.join().expect("supervisor should exit on shutdown");
+        assert_eq!(
+            status.coverage(),
+            QueueCoverage {
+                bound_mask: 0,
+                total: 1
+            }
+        );
+    }
 }

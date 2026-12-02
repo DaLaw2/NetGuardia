@@ -26,6 +26,9 @@ traceable! {
         #[error("Failed to attach XDP program")]
         AttachProgramFailed => tracing::Level::ERROR,
 
+        #[error("Failed to detach XDP program")]
+        DetachProgramFailed => tracing::Level::ERROR,
+
         #[error("Failed to obtain eBPF program FD")]
         ProgramFdFailed => tracing::Level::ERROR,
 

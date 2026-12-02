@@ -268,6 +268,23 @@ impl AlertNotifier for TelegramAdapter {
         )
         .await
     }
+
+    async fn send_system_notice(&self, text: &str) -> Result<(), Error> {
+        let Some((bot_token, chat_id)) = self.get_config().await? else {
+            return Ok(());
+        };
+
+        if !self.check_rate_limit() {
+            log!(NotificationLog::TelegramSystemNoticeRateLimited(
+                self.rate_limit_max_messages(),
+                self.rate_limit_window_secs(),
+            ));
+            return Ok(());
+        }
+
+        self.send_message(&bot_token, &chat_id, &telegram_html_escape(text))
+            .await
+    }
 }
 
 pub struct TelegramAdapterFactory {
