@@ -76,7 +76,7 @@ fn parse_ipv4(packet_data: &[u8], l3_start: usize, timestamp_us: u64) -> Option<
     dst_ip[..4].copy_from_slice(&ip_header[16..20]);
 
     let l4_start = l3_start + ihl;
-    let l4 = parse_l4(packet_data, l4_start, total_len - ihl, protocol, first_fragment)?;
+    let l4 = parse_l4(packet_data, l4_start, total_len - ihl, protocol, first_fragment, false)?;
     let packet = user_packet(
         IpVersion::V4,
         protocol,
@@ -110,7 +110,7 @@ fn parse_ipv6(packet_data: &[u8], l3_start: usize, timestamp_us: u64) -> Option<
     let (protocol, l4_start, first_fragment) =
         walk_ipv6_ext_headers(packet_data, ext_start, ip_header[IPV6_NEXT_HEADER_OFFSET])?;
     let transport_len = payload_len.checked_sub(l4_start - ext_start)?;
-    let l4 = parse_l4(packet_data, l4_start, transport_len, protocol, first_fragment)?;
+    let l4 = parse_l4(packet_data, l4_start, transport_len, protocol, first_fragment, true)?;
     let payload_start = l4_start + l4.header_length as usize;
     if payload_start > MAX_PAYLOAD_OFFSET {
         return None;
@@ -158,6 +158,7 @@ fn parse_l4(
     transport_len: usize,
     protocol: u8,
     first_fragment: bool,
+    ipv6: bool,
 ) -> Option<L4Header> {
     let transport = packet_data.get(l4_start..l4_start + transport_len)?;
     let src_port = read_be_u16(transport, 0)?;
@@ -181,7 +182,10 @@ fn parse_l4(
             })
         }
         PROTO_UDP => {
-            let udp_len = read_be_u16(transport, 4)? as usize;
+            let udp_len = match read_be_u16(transport, 4)? as usize {
+                0 if ipv6 => transport_len,
+                len => len,
+            };
             if udp_len < UDP_HEADER_LEN as usize || (udp_len > transport_len && !first_fragment) {
                 return None;
             }
@@ -407,6 +411,15 @@ mod tests {
         let frame = ipv6_udp_frame(12, 20, ETHER_HEADER_END + IPV6_HEADER_LEN + 12);
 
         assert!(parse_packet(&frame).is_none());
+    }
+
+    #[test]
+    fn ipv6_udp_zero_length_spans_the_ip_payload() {
+        let frame = ipv6_udp_frame(20, 0, ETHER_HEADER_END + IPV6_HEADER_LEN + 20);
+        let (packet, _) = parse_packet(&frame).expect("IPv6 UDP with zero length");
+
+        assert_eq!((packet.src_port, packet.dst_port), (53, 5353));
+        assert_eq!(packet.payload_length, 12);
     }
 
     fn ipv6_frame(first: u8, ext: &[u8], l4: &[u8]) -> Vec<u8> {
