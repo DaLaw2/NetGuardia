@@ -1,0 +1,23 @@
+[package]
+name = "net-guardia-abi-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = "=1.4.2"
+etherparse = "=0.21.1"
+libfuzzer-sys = "=0.4.10"
+net-guardia-abi = { path = "..", features = ["user", "kernel"] }
+
+[workspace]
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
