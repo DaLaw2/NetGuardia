@@ -1,6 +1,6 @@
+use aya_ebpf::btf_maps::{Array, LruHashMap};
 use aya_ebpf::helpers::bpf_ktime_get_ns;
-use aya_ebpf::macros::map;
-use aya_ebpf::maps::{Array, LruHashMap};
+use aya_ebpf::macros::btf_map;
 use net_guardia_abi::define::drop_reason::*;
 use net_guardia_abi::define::rate_limit::*;
 use net_guardia_abi::define::setting::*;
@@ -10,24 +10,24 @@ use net_guardia_abi::model::parsed_packet::ParsedPacket;
 use net_guardia_abi::model::rate_limit::RateState;
 use network_types::ip::IpProto;
 
-#[map]
-static RATE_LIMIT_CONFIG: Array<u64> = Array::with_max_entries(5, 0);
-#[map]
-static IPV4_PACKET_RATE_MAP: LruHashMap<IPv4, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV6_PACKET_RATE_MAP: LruHashMap<IPv6, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV4_SYN_RATE_MAP: LruHashMap<IPv4, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV6_SYN_RATE_MAP: LruHashMap<IPv6, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV4_UDP_RATE_MAP: LruHashMap<IPv4, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV6_UDP_RATE_MAP: LruHashMap<IPv6, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV4_DNS_RATE_MAP: LruHashMap<IPv4, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
-#[map]
-static IPV6_DNS_RATE_MAP: LruHashMap<IPv6, RateState> = LruHashMap::with_max_entries(MAX_TRACKED_IPS, 0);
+#[btf_map]
+static RATE_LIMIT_CONFIG: Array<u64, 5> = Array::new();
+#[btf_map]
+static IPV4_PACKET_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV6_PACKET_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV4_SYN_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV6_SYN_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV4_UDP_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV6_UDP_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV4_DNS_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+#[btf_map]
+static IPV6_DNS_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
 
 pub fn should_drop(pkt: &ParsedPacket) -> Option<u8> {
     match pkt.ip_version {
@@ -52,7 +52,13 @@ fn is_syn_only(pkt: &ParsedPacket) -> bool {
 }
 
 #[inline(always)]
-fn check_rate<K>(map: &LruHashMap<K, RateState>, key: &K, now: u64, window: u64, limit: u64) -> bool {
+fn check_rate<K>(
+    map: &LruHashMap<K, RateState, { MAX_TRACKED_IPS as usize }>,
+    key: &K,
+    now: u64,
+    window: u64,
+    limit: u64,
+) -> bool {
     unsafe {
         if let Some(state) = map.get_ptr_mut(key) {
             if now - (*state).window_start >= window {
