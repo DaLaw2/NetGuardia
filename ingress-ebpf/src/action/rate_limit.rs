@@ -85,7 +85,7 @@ fn or_default(value: u64, default: u64) -> u64 {
 
 #[inline(always)]
 fn exceeded(state: &mut RateState, now: u64, window: u64, limit: u64) -> bool {
-    if now - state.window_start >= window {
+    if state.count == 0 || now - state.window_start >= window {
         state.count = 1;
         state.window_start = now;
         return false;
