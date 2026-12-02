@@ -14,6 +14,7 @@ use crate::common::error::suricata::SuricataError;
 use crate::common::log::suricata::SuricataLog;
 use crate::domain::common::config::AppConfig;
 use crate::domain::detection::suricata_health::SuricataHealth;
+use crate::infrastructure::health::TaskExit;
 use crate::interface::error::Error;
 use crate::interface::system::health_query::SuricataHealthQuery;
 
@@ -37,31 +38,34 @@ impl SuricataManager {
         })
     }
 
-    pub fn run(self: Arc<Self>) -> (oneshot::Sender<()>, JoinHandle<()>) {
+    pub fn run(self: Arc<Self>) -> (oneshot::Sender<()>, JoinHandle<TaskExit>) {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
         if !self.config.load().suricata.enabled {
             log!(SuricataLog::Disabled);
             let handle = tokio::spawn(async move {
                 let _ = shutdown_rx.await;
+                TaskExit::Completed
             });
             return (shutdown_tx, handle);
         }
 
         let launch = self.config.load_full();
-        let handle = tokio::spawn(async move {
-            self.supervisor_loop(launch, shutdown_rx).await;
-        });
+        let handle = tokio::spawn(async move { self.supervisor_loop(launch, shutdown_rx).await });
 
         (shutdown_tx, handle)
     }
 
-    async fn supervisor_loop(self: Arc<Self>, launch: Arc<AppConfig>, mut shutdown_rx: oneshot::Receiver<()>) {
+    async fn supervisor_loop(
+        self: Arc<Self>,
+        launch: Arc<AppConfig>,
+        mut shutdown_rx: oneshot::Receiver<()>,
+    ) -> TaskExit {
         loop {
             if let Err(e) = Self::preflight(&launch) {
                 self.health
                     .store(Arc::new(SuricataHealth::Stopped { reason: e.to_string() }));
-                return;
+                return TaskExit::Completed;
             }
 
             let mut child = match Self::spawn_child(&launch) {
@@ -69,7 +73,7 @@ impl SuricataManager {
                 Err(e) => {
                     self.health
                         .store(Arc::new(SuricataHealth::Stopped { reason: e.to_string() }));
-                    return;
+                    return TaskExit::Unexpected;
                 }
             };
 
@@ -93,7 +97,7 @@ impl SuricataManager {
                     } else {
                         log!(SuricataLog::Stopped(reason.clone()));
                         self.health.store(Arc::new(SuricataHealth::Stopped { reason }));
-                        return;
+                        return TaskExit::Completed;
                     }
                 }
                 _ = &mut shutdown_rx => {
@@ -102,7 +106,7 @@ impl SuricataManager {
                     self.health.store(Arc::new(SuricataHealth::Stopped {
                         reason: "shutdown".to_string(),
                     }));
-                    return;
+                    return TaskExit::Completed;
                 }
             }
         }

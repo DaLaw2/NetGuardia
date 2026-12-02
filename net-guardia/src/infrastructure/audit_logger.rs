@@ -3,7 +3,6 @@ use std::sync::Arc;
 use macros::log;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::task::JoinHandle;
 
 use crate::common::log::audit::AuditLog;
 use crate::domain::common::event::{AuditEvent, DriftDetectedEvent};
@@ -18,61 +17,38 @@ impl AuditLogger {
         Self { db }
     }
 
-    pub fn start(
-        self: Arc<Self>,
-        audit_rx: broadcast::Receiver<AuditEvent>,
-        drift_rx: broadcast::Receiver<DriftDetectedEvent>,
-    ) -> Vec<(&'static str, JoinHandle<()>)> {
-        let mut handles = Vec::with_capacity(2);
-        handles.push({
-            let this = self.clone();
-            let mut rx = audit_rx;
-            (
-                "audit_logger_audit_events",
-                tokio::spawn(async move {
-                    loop {
-                        match rx.recv().await {
-                            Ok(event) => {
-                                this.handle_audit_event(event).await;
-                            }
-                            Err(RecvError::Lagged(n)) => {
-                                log!(AuditLog::AuditLagged("audit".to_string(), n));
-                            }
-                            Err(RecvError::Closed) => {
-                                log!(AuditLog::AuditChannelClosed);
-                                break;
-                            }
-                        }
-                    }
-                }),
-            )
-        });
+    pub async fn run_audit_events(self: Arc<Self>, mut rx: broadcast::Receiver<AuditEvent>) {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    self.handle_audit_event(event).await;
+                }
+                Err(RecvError::Lagged(n)) => {
+                    log!(AuditLog::AuditLagged("audit".to_string(), n));
+                }
+                Err(RecvError::Closed) => {
+                    log!(AuditLog::AuditChannelClosed);
+                    break;
+                }
+            }
+        }
+    }
 
-        handles.push({
-            let this = self;
-            let mut rx = drift_rx;
-            (
-                "audit_logger_drift_events",
-                tokio::spawn(async move {
-                    loop {
-                        match rx.recv().await {
-                            Ok(event) => {
-                                this.handle_drift_event(event).await;
-                            }
-                            Err(RecvError::Lagged(n)) => {
-                                log!(AuditLog::AuditLagged("drift".to_string(), n));
-                            }
-                            Err(RecvError::Closed) => {
-                                log!(AuditLog::AuditChannelClosed);
-                                break;
-                            }
-                        }
-                    }
-                }),
-            )
-        });
-
-        handles
+    pub async fn run_drift_events(self: Arc<Self>, mut rx: broadcast::Receiver<DriftDetectedEvent>) {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    self.handle_drift_event(event).await;
+                }
+                Err(RecvError::Lagged(n)) => {
+                    log!(AuditLog::AuditLagged("drift".to_string(), n));
+                }
+                Err(RecvError::Closed) => {
+                    log!(AuditLog::AuditChannelClosed);
+                    break;
+                }
+            }
+        }
     }
 
     async fn handle_audit_event(&self, event: AuditEvent) {

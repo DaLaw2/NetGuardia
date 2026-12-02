@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
+use dashmap::DashMap;
 use macros::log;
 use sysinfo::{Components, Disks, Networks, System};
 use tokio::sync::{broadcast, oneshot};
@@ -28,6 +29,64 @@ pub struct SystemHealth {
     egress_interface: String,
     ebpf_health: Arc<ArcSwap<EbpfHealth>>,
     cached_disk: Arc<ArcSwap<Option<(f32, f64)>>>,
+    task_health: Arc<TaskHealth>,
+}
+
+#[derive(Default)]
+pub struct TaskHealth {
+    failures: DashMap<&'static str, TaskFailure>,
+}
+
+pub enum TaskExit {
+    Completed,
+    Unexpected,
+}
+
+impl From<()> for TaskExit {
+    fn from(_: ()) -> Self {
+        Self::Unexpected
+    }
+}
+
+pub struct TaskFailure {
+    pub reason: String,
+    pub restarting: bool,
+    pub critical: bool,
+}
+
+impl TaskHealth {
+    pub fn record(&self, task: &'static str, failure: TaskFailure) {
+        self.failures.insert(task, failure);
+    }
+
+    pub fn clear(&self, task: &'static str) {
+        self.failures.remove(task);
+    }
+
+    pub fn critical_failure(&self) -> Option<&'static str> {
+        self.failures
+            .iter()
+            .find(|entry| entry.critical && !entry.restarting)
+            .map(|entry| *entry.key())
+    }
+
+    pub fn issues(&self) -> Vec<String> {
+        let mut issues: Vec<String> = self
+            .failures
+            .iter()
+            .map(|entry| {
+                let state = if entry.restarting { "restarting" } else { "failed" };
+                let kind = if entry.critical {
+                    "Critical background task"
+                } else {
+                    "Background task"
+                };
+                format!("{kind} '{}' {state}: {}", entry.key(), entry.reason)
+            })
+            .collect();
+        issues.sort();
+        issues
+    }
 }
 
 impl SystemHealth {
@@ -56,7 +115,12 @@ impl SystemHealth {
             egress_interface,
             ebpf_health,
             cached_disk,
+            task_health: Arc::new(TaskHealth::default()),
         })
+    }
+
+    pub fn task_health(&self) -> Arc<TaskHealth> {
+        self.task_health.clone()
     }
 
     pub async fn run(self: Arc<Self>, monitoring_interval: Duration) -> (oneshot::Sender<()>, JoinHandle<()>) {
@@ -344,6 +408,12 @@ impl SystemHealth {
                     usage_percent, available_gb
                 ));
             }
+        }
+
+        let task_issues = self.task_health.issues();
+        if !task_issues.is_empty() {
+            status.overall_healthy = false;
+            status.issues.extend(task_issues);
         }
 
         status
