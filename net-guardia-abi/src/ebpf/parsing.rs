@@ -184,7 +184,16 @@ unsafe fn fill_l4(
     } else if is_tcp {
         unsafe { parse_tcp(start, end, l4_start, transport_len) }
     } else if is_udp {
-        unsafe { parse_udp(start, end, l4_start, transport_len, fragment == Fragment::First) }
+        unsafe {
+            parse_udp(
+                start,
+                end,
+                l4_start,
+                transport_len,
+                fragment == Fragment::First,
+                t.ip_version == IpVersion::V6.as_u8(),
+            )
+        }
     } else {
         None
     };
@@ -283,6 +292,7 @@ unsafe fn parse_udp(
     udp_start: usize,
     transport_len: usize,
     first_fragment: bool,
+    ipv6: bool,
 ) -> Option<(u16, u16, u8, usize, usize)> {
     let udp_ptr = checked_ptr(start, end, udp_start, size_of::<UdpHdr>())?;
     if transport_len < size_of::<UdpHdr>() {
@@ -290,7 +300,10 @@ unsafe fn parse_udp(
     }
 
     let udp = unsafe { &*(udp_ptr as *const UdpHdr) };
-    let udp_len = udp.len() as usize;
+    let udp_len = match udp.len() as usize {
+        0 if ipv6 => transport_len,
+        len => len,
+    };
     if udp_len < size_of::<UdpHdr>() || (udp_len > transport_len && !first_fragment) {
         return None;
     }
@@ -470,6 +483,18 @@ mod tests {
         let packet = truncated(&ipv6_frame(IPV6_EXT_DEST_OPTS, &ext, &tcp_header()));
 
         assert_eq!(packet.dst_ip[15], 2);
+    }
+
+    #[test]
+    fn ipv6_udp_zero_length_spans_the_ip_payload() {
+        let mut udp = vec![0u8; 20];
+        udp[..2].copy_from_slice(&40000u16.to_be_bytes());
+        udp[2..4].copy_from_slice(&53u16.to_be_bytes());
+        let packet = parse(&ipv6_frame(17, &[], &udp)).expect("parse");
+
+        assert_eq!((packet.src_port, packet.dst_port), (40000, 53));
+        assert_eq!(packet.payload_length, 12);
+        assert_eq!(packet.payload_offset as usize, ETHER_HEADER_END + IPV6_HEADER_LEN + 8);
     }
 
     #[test]
