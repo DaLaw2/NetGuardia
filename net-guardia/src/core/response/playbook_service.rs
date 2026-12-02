@@ -47,7 +47,6 @@ impl PlaybookService {
         let row = UpdatePlaybookInput {
             name: input.name.clone(),
             trigger_event: input.trigger_event.clone(),
-            condition_threshold: input.condition_threshold,
             condition_count: input.condition_count,
             condition_window_secs: input.condition_window_secs,
             cooldown_secs: input.cooldown_secs,

@@ -6,7 +6,6 @@ use crate::domain::response::condition::CreateConditionInput;
 pub struct UpdatePlaybookInput {
     pub name: String,
     pub trigger_event: String,
-    pub condition_threshold: Option<f64>,
     pub condition_count: Option<i64>,
     pub condition_window_secs: Option<i64>,
     pub cooldown_secs: i64,
@@ -23,7 +22,6 @@ pub struct ActionInput {
 pub struct CreatePlaybookInput {
     pub name: String,
     pub trigger_event: String,
-    pub condition_threshold: Option<f64>,
     pub condition_count: Option<i64>,
     pub condition_window_secs: Option<i64>,
     pub cooldown_secs: i64,
@@ -46,7 +44,6 @@ pub struct PlaybookView {
     pub name: String,
     pub enabled: bool,
     pub trigger_event: String,
-    pub condition_threshold: Option<f64>,
     pub condition_count: Option<i64>,
     pub condition_window_secs: Option<i64>,
     pub cooldown_secs: i64,

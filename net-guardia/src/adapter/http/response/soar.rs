@@ -26,7 +26,6 @@ const DEFAULT_DRY_RUN_PROTOCOL: u8 = 6;
 struct CreatePlaybookRequest {
     name: String,
     trigger_event: String,
-    condition_threshold: Option<f64>,
     condition_count: Option<i64>,
     condition_window_secs: Option<i64>,
     cooldown_secs: Option<i64>,
@@ -102,7 +101,6 @@ fn map_request_to_input(
     Ok(CreatePlaybookInput {
         name: body.name.clone(),
         trigger_event: body.trigger_event.clone(),
-        condition_threshold: body.condition_threshold,
         condition_count: body.condition_count,
         condition_window_secs: body.condition_window_secs,
         cooldown_secs,
@@ -336,7 +334,6 @@ mod tests {
         CreatePlaybookRequest {
             name: "block scan".to_string(),
             trigger_event: "port_scan".to_string(),
-            condition_threshold: None,
             condition_count: None,
             condition_window_secs: None,
             cooldown_secs: Some(60),

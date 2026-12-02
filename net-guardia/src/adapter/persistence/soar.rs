@@ -17,7 +17,6 @@ struct PlaybookActionRow {
     name: String,
     enabled: bool,
     trigger_event: String,
-    condition_threshold: Option<f64>,
     condition_count: Option<i64>,
     condition_window_secs: Option<i64>,
     cooldown_secs: i64,
@@ -38,7 +37,7 @@ impl Database {
         self.pool
             .conn_and_then(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT p.id, p.name, p.enabled, p.trigger_event, p.condition_threshold, \
+                    "SELECT p.id, p.name, p.enabled, p.trigger_event, \
                             p.condition_count, p.condition_window_secs, p.cooldown_secs, \
                             a.id, a.action_order, a.action_type, a.params \
                      FROM playbooks p \
@@ -51,14 +50,13 @@ impl Database {
                         name: row.get::<_, String>(1)?,
                         enabled: row.get::<_, bool>(2)?,
                         trigger_event: row.get::<_, String>(3)?,
-                        condition_threshold: row.get::<_, Option<f64>>(4)?,
-                        condition_count: row.get::<_, Option<i64>>(5)?,
-                        condition_window_secs: row.get::<_, Option<i64>>(6)?,
-                        cooldown_secs: row.get::<_, i64>(7)?,
-                        action_id: row.get::<_, Option<i64>>(8)?,
-                        action_order: row.get::<_, Option<i64>>(9)?,
-                        action_type: row.get::<_, Option<String>>(10)?,
-                        action_params: row.get::<_, Option<String>>(11)?,
+                        condition_count: row.get::<_, Option<i64>>(4)?,
+                        condition_window_secs: row.get::<_, Option<i64>>(5)?,
+                        cooldown_secs: row.get::<_, i64>(6)?,
+                        action_id: row.get::<_, Option<i64>>(7)?,
+                        action_order: row.get::<_, Option<i64>>(8)?,
+                        action_type: row.get::<_, Option<String>>(9)?,
+                        action_params: row.get::<_, Option<String>>(10)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -177,8 +175,8 @@ impl Database {
 fn seed_default_playbooks_tx(tx: &Transaction<'_>, defaults: &[DefaultPlaybook]) -> rusqlite::Result<()> {
     for def in defaults {
         tx.execute(
-            "INSERT INTO playbooks (name, trigger_event, condition_threshold, condition_count, condition_window_secs, cooldown_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![def.name, def.trigger_event, def.threshold, def.count, def.window, def.cooldown],
+            "INSERT INTO playbooks (name, trigger_event, condition_count, condition_window_secs, cooldown_secs) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![def.name, def.trigger_event, def.count, def.window, def.cooldown],
         )?;
         let playbook_id = tx.last_insert_rowid();
         for action in def.actions {
@@ -215,7 +213,6 @@ impl PlaybookRepo for Database {
                     name: row.name,
                     enabled: row.enabled,
                     trigger_event: row.trigger_event,
-                    condition_threshold: row.condition_threshold,
                     condition_count: row.condition_count,
                     condition_window_secs: row.condition_window_secs,
                     cooldown_secs: row.cooldown_secs,
@@ -264,8 +261,8 @@ impl PlaybookRepo for Database {
             .conn_mut_and_then(move |conn| {
                 let tx = conn.transaction()?;
                 tx.execute(
-                    "INSERT INTO playbooks (name, trigger_event, condition_threshold, condition_count, condition_window_secs, cooldown_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![input.name, input.trigger_event, input.condition_threshold, input.condition_count, input.condition_window_secs, input.cooldown_secs],
+                    "INSERT INTO playbooks (name, trigger_event, condition_count, condition_window_secs, cooldown_secs) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![input.name, input.trigger_event, input.condition_count, input.condition_window_secs, input.cooldown_secs],
                 )?;
                 let playbook_id = tx.last_insert_rowid();
                 for a in actions {
@@ -304,14 +301,13 @@ impl PlaybookRepo for Database {
             .conn_mut_and_then(move |conn| {
                 let tx = conn.transaction()?;
                 let rows_updated = tx.execute(
-                    "UPDATE playbooks SET name = ?2, trigger_event = ?3, condition_threshold = ?4, \
-                     condition_count = ?5, condition_window_secs = ?6, cooldown_secs = ?7, \
+                    "UPDATE playbooks SET name = ?2, trigger_event = ?3, \
+                     condition_count = ?4, condition_window_secs = ?5, cooldown_secs = ?6, \
                      updated_at = datetime('now') WHERE id = ?1",
                     params![
                         id,
                         row.name,
                         row.trigger_event,
-                        row.condition_threshold,
                         row.condition_count,
                         row.condition_window_secs,
                         row.cooldown_secs
@@ -435,6 +431,19 @@ mod seed_tests {
     }
 
     #[tokio::test]
+    async fn listed_playbooks_have_no_legacy_threshold_field() {
+        let db = Database::new(":memory:").await.expect("database");
+        db.seed_default_playbooks().await.expect("seed defaults");
+
+        let playbooks = db.list_playbooks().await.expect("list playbooks");
+        let json = serde_json::to_value(&playbooks).expect("serialize playbooks");
+
+        for playbook in json.as_array().expect("playbook array") {
+            assert!(playbook.get("condition_threshold").is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn seed_default_playbooks_rolls_back_partial_defaults_on_insert_failure() {
         static DUPLICATE_CONDITIONS: &[DefaultCondition] = &[
             DefaultCondition {
@@ -458,7 +467,6 @@ mod seed_tests {
         static DEFAULTS: &[DefaultPlaybook] = &[DefaultPlaybook {
             name: "bad_default",
             trigger_event: "port_scan",
-            threshold: Some(0.7),
             count: None,
             window: None,
             cooldown: 300,

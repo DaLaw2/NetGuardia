@@ -1,7 +1,6 @@
 pub struct DefaultPlaybook {
     pub name: &'static str,
     pub trigger_event: &'static str,
-    pub threshold: Option<f64>,
     pub count: Option<i64>,
     pub window: Option<i64>,
     pub cooldown: i64,
@@ -26,7 +25,6 @@ pub const DEFAULT_PLAYBOOKS: &[DefaultPlaybook] = &[
     DefaultPlaybook {
         name: "brute_force_block",
         trigger_event: "brute_force",
-        threshold: None,
         count: Some(5),
         window: Some(60),
         cooldown: 600,
@@ -57,7 +55,6 @@ pub const DEFAULT_PLAYBOOKS: &[DefaultPlaybook] = &[
     DefaultPlaybook {
         name: "port_scan_alert",
         trigger_event: "port_scan",
-        threshold: Some(0.7),
         count: None,
         window: None,
         cooldown: 300,
@@ -83,7 +80,6 @@ pub const DEFAULT_PLAYBOOKS: &[DefaultPlaybook] = &[
     DefaultPlaybook {
         name: "fusion_c2_multi_source_block",
         trigger_event: "c2_beacon",
-        threshold: None,
         count: None,
         window: None,
         cooldown: 600,
@@ -114,7 +110,6 @@ pub const DEFAULT_PLAYBOOKS: &[DefaultPlaybook] = &[
     DefaultPlaybook {
         name: "fusion_c2_suricata_solo_high_block",
         trigger_event: "c2_beacon",
-        threshold: None,
         count: None,
         window: None,
         cooldown: 600,
