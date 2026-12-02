@@ -16,11 +16,18 @@ static IPV4_HTTP_SERVICE: HashMap<AddrPortV4, HttpMethodBitmap, MAX_RULES> = Has
 static IPV6_HTTP_SERVICE: HashMap<AddrPortV6, HttpMethodBitmap, MAX_RULES> = HashMap::new();
 
 pub fn ipv4_service_rule_violation(start: usize, end: usize, pkt: &ParsedPacket) -> bool {
-    http_service_violation(start, end, pkt, &IPV4_HTTP_SERVICE, &pkt.dst_addr_v4())
+    is_request_segment(pkt) && http_service_violation(start, end, pkt, &IPV4_HTTP_SERVICE, &pkt.dst_addr_v4())
 }
 
 pub fn ipv6_service_rule_violation(start: usize, end: usize, pkt: &ParsedPacket) -> bool {
-    http_service_violation(start, end, pkt, &IPV6_HTTP_SERVICE, &pkt.dst_addr_v6())
+    is_request_segment(pkt) && http_service_violation(start, end, pkt, &IPV6_HTTP_SERVICE, &pkt.dst_addr_v6())
+}
+
+#[inline(always)]
+fn is_request_segment(pkt: &ParsedPacket) -> bool {
+    pkt.protocol == IpProto::Tcp as u8
+        && pkt.tcp_flags & (TCP_SYN | TCP_RST | TCP_FIN) == 0
+        && pkt.tcp_flags & (TCP_PSH | TCP_ACK) == (TCP_PSH | TCP_ACK)
 }
 
 #[inline(always)]
@@ -33,15 +40,6 @@ fn http_service_violation<K>(
 ) -> bool {
     match map.get_ptr_mut(destination) {
         Some(allow_method) => {
-            if pkt.protocol != IpProto::Tcp as u8 {
-                return false;
-            }
-            if pkt.tcp_flags & (TCP_SYN | TCP_RST | TCP_FIN) != 0 {
-                return false;
-            }
-            if pkt.tcp_flags & (TCP_PSH | TCP_ACK) != (TCP_PSH | TCP_ACK) {
-                return false;
-            }
             let payload_offset = pkt.payload_offset as usize;
             if payload_offset == 0 || payload_offset > MAX_PAYLOAD_OFFSET {
                 return false;

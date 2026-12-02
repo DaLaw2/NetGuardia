@@ -109,10 +109,16 @@ pub struct AddrPortV6([u8; 32]);
 impl AddrPortV6 {
     #[inline(always)]
     pub fn new(ip: u128, port: u16) -> Self {
-        let mut key = [0u8; 32];
-        key[0..16].copy_from_slice(&ip.to_ne_bytes());
-        key[16..18].copy_from_slice(&port.to_ne_bytes());
-        Self(key)
+        let ip = ip.to_ne_bytes();
+        let port = port.to_ne_bytes();
+        let words = [
+            u64::from_ne_bytes([ip[0], ip[1], ip[2], ip[3], ip[4], ip[5], ip[6], ip[7]]),
+            u64::from_ne_bytes([ip[8], ip[9], ip[10], ip[11], ip[12], ip[13], ip[14], ip[15]]),
+            u64::from_ne_bytes([port[0], port[1], 0, 0, 0, 0, 0, 0]),
+            0,
+        ];
+        // SAFETY: [u64; 4] and [u8; 32] have the same size and every bit pattern is a valid [u8; 32].
+        Self(unsafe { core::mem::transmute::<[u64; 4], [u8; 32]>(words) })
     }
 
     #[inline(always)]
@@ -137,3 +143,18 @@ impl AddrPortV6 {
 
 #[cfg(feature = "user")]
 unsafe impl Pod for AddrPortV6 {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_key_holds_address_then_port_then_zero_padding() {
+        let ip = u128::from_ne_bytes(core::array::from_fn(|i| i as u8 + 1));
+        let key = AddrPortV6::new(ip, 0xabcd);
+
+        assert_eq!(key.as_bytes()[..16], ip.to_ne_bytes());
+        assert_eq!(key.as_bytes()[16..18], 0xabcdu16.to_ne_bytes());
+        assert_eq!(key.as_bytes()[18..], [0u8; 14]);
+    }
+}

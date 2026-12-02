@@ -70,12 +70,7 @@ unsafe fn packet_intake(ctx: &XdpContext) -> bool {
         return false;
     };
     match unsafe { parsing::parse_packet(ctx.data(), ctx.data_end(), ptr) } {
-        Some(HeaderChain::Complete) => {
-            unsafe {
-                (*ptr).timestamp_ns = bpf_ktime_get_ns();
-            }
-            chain_next(ctx, STAGE_ENTRY);
-        }
+        Some(HeaderChain::Complete) => chain_next(ctx, STAGE_ENTRY),
         Some(HeaderChain::Truncated) => {
             emit_drop_event(unsafe { &*ptr }, DROP_REASON_HEADER_CHAIN);
             return true;
