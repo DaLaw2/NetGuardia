@@ -534,7 +534,6 @@ async fn reload_cache_loads_playbooks_via_join() {
     let input = CreatePlaybookInput {
         name: "test_pb".to_string(),
         trigger_event: "port_scan".to_string(),
-        condition_threshold: None,
         condition_count: None,
         condition_window_secs: None,
         cooldown_secs: 60,

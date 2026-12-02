@@ -208,7 +208,6 @@ impl Database {
                 name TEXT NOT NULL,
                 enabled INTEGER DEFAULT 1,
                 trigger_event TEXT NOT NULL,
-                condition_threshold REAL,
                 condition_count INTEGER,
                 condition_window_secs INTEGER,
                 cooldown_secs INTEGER DEFAULT 300,
