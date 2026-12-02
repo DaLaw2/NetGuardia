@@ -5,7 +5,9 @@ use etherparse::{NetSlice, SlicedPacket, TransportSlice};
 use net_guardia_abi::define::offset::{ETHER_TYPE_OFFSET, MAX_PAYLOAD_OFFSET, MAX_VLAN_TAGS, VLAN_TAG_LEN};
 use net_guardia_abi::ebpf::dns::{DnsQueryScratch, encode_query_name};
 use net_guardia_abi::ebpf::parsing::{HeaderChain, parse_packet};
-use net_guardia_abi::model::dns_suffix::{DNS_MAX_LABEL_LEN, DNS_MAX_NAME_LEN, DNS_SUFFIX_LEN, DnsSuffix, DnsWireName};
+use net_guardia_abi::model::dns_suffix::{
+    DNS_LABEL_MARK, DNS_MAX_LABEL_LEN, DNS_MAX_NAME_LEN, DNS_SUFFIX_LEN, DnsSuffix, DnsWireName,
+};
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
 
 const STALE_BYTE: u8 = 0xa5;
@@ -255,31 +257,29 @@ fn reference_dns_key(payload: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let name = &payload[DNS_HEADER_LEN..payload.len().min(DNS_HEADER_LEN + DNS_MAX_NAME_LEN)];
+    let mut labels = Vec::new();
     let mut pos = 0;
     loop {
         let len = *name.get(pos)? as usize;
         if len == 0 {
             break;
         }
-        if len > DNS_MAX_LABEL_LEN {
+        if len > DNS_MAX_LABEL_LEN || pos + 1 + len >= DNS_MAX_NAME_LEN {
             return None;
         }
+        labels.push(name.get(pos + 1..pos + 1 + len)?);
         pos += 1 + len;
-        if pos >= DNS_MAX_NAME_LEN {
-            return None;
-        }
     }
-    if pos == 0 {
+    if labels.is_empty() {
         return None;
     }
-    Some(
-        name[..=pos]
-            .iter()
-            .rev()
-            .take(DNS_SUFFIX_LEN)
-            .map(u8::to_ascii_lowercase)
-            .collect(),
-    )
+    let mut key = vec![0];
+    for label in labels.iter().rev() {
+        key.extend(label.iter().rev().map(u8::to_ascii_lowercase));
+        key.push(label.len() as u8 | DNS_LABEL_MARK);
+    }
+    key.truncate(DNS_SUFFIX_LEN);
+    Some(key)
 }
 
 pub fn build_frame(u: &mut Unstructured<'_>) -> Result<Vec<u8>> {
