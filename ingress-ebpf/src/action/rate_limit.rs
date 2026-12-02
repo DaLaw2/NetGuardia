@@ -2,193 +2,94 @@ use aya_ebpf::btf_maps::{Array, LruHashMap};
 use aya_ebpf::helpers::bpf_ktime_get_ns;
 use aya_ebpf::macros::btf_map;
 use net_guardia_abi::define::drop_reason::*;
-use net_guardia_abi::define::rate_limit::*;
 use net_guardia_abi::define::setting::*;
 use net_guardia_abi::define::tcp_flags::*;
 use net_guardia_abi::model::ip_address::{IPv4, IPv6, IpVersion};
 use net_guardia_abi::model::parsed_packet::ParsedPacket;
-use net_guardia_abi::model::rate_limit::RateState;
+use net_guardia_abi::model::rate_limit::{RateLimitSettings, RateState, SourceRates};
 use network_types::ip::IpProto;
 
 #[btf_map]
-static RATE_LIMIT_CONFIG: Array<u64, 5> = Array::new();
+static RATE_LIMIT_CONFIG: Array<RateLimitSettings, 1> = Array::new();
 #[btf_map]
-static IPV4_PACKET_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+static IPV4_RATE_MAP: LruHashMap<IPv4, SourceRates, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
 #[btf_map]
-static IPV6_PACKET_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
-#[btf_map]
-static IPV4_SYN_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
-#[btf_map]
-static IPV6_SYN_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
-#[btf_map]
-static IPV4_UDP_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
-#[btf_map]
-static IPV6_UDP_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
-#[btf_map]
-static IPV4_DNS_RATE_MAP: LruHashMap<IPv4, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
-#[btf_map]
-static IPV6_DNS_RATE_MAP: LruHashMap<IPv6, RateState, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+static IPV6_RATE_MAP: LruHashMap<IPv6, SourceRates, { MAX_TRACKED_IPS as usize }> = LruHashMap::new();
+
+const IDLE: RateState = RateState {
+    count: 0,
+    window_start: 0,
+};
 
 pub fn should_drop(pkt: &ParsedPacket) -> Option<u8> {
     match pkt.ip_version {
-        value if value == IpVersion::V4.as_u8() => ipv4_should_drop(pkt),
-        value if value == IpVersion::V6.as_u8() => ipv6_should_drop(pkt),
+        value if value == IpVersion::V4.as_u8() => source_should_drop(&IPV4_RATE_MAP, &pkt.src_ip_v4(), pkt),
+        value if value == IpVersion::V6.as_u8() => source_should_drop(&IPV6_RATE_MAP, &pkt.src_ip_v6(), pkt),
         _ => None,
     }
 }
 
 #[inline(always)]
-fn get_config(index: u32, default: u64) -> u64 {
-    RATE_LIMIT_CONFIG
-        .get(index)
-        .copied()
-        .filter(|&v| v > 0)
-        .unwrap_or(default)
-}
-
-#[inline(always)]
-fn is_syn_only(pkt: &ParsedPacket) -> bool {
-    pkt.protocol == IpProto::Tcp as u8 && (pkt.tcp_flags & TCP_SYN != 0) && (pkt.tcp_flags & TCP_ACK == 0)
-}
-
-#[inline(always)]
-fn check_rate<K>(
-    map: &LruHashMap<K, RateState, { MAX_TRACKED_IPS as usize }>,
+fn source_should_drop<K>(
+    map: &LruHashMap<K, SourceRates, { MAX_TRACKED_IPS as usize }>,
     key: &K,
-    now: u64,
-    window: u64,
-    limit: u64,
-) -> bool {
-    unsafe {
-        if let Some(state) = map.get_ptr_mut(key) {
-            if now - (*state).window_start >= window {
-                (*state).count = 1;
-                (*state).window_start = now;
-            } else {
-                (*state).count += 1;
-                if (*state).count > limit {
-                    return true;
-                }
-            }
-        } else {
-            let new_state = RateState {
-                count: 1,
-                window_start: now,
-            };
-            let _ = map.insert(key, &new_state, 0);
-        }
-    }
-    false
-}
-
-#[inline(always)]
-fn ipv4_should_drop(pkt: &ParsedPacket) -> Option<u8> {
+    pkt: &ParsedPacket,
+) -> Option<u8> {
     let now = unsafe { bpf_ktime_get_ns() };
-    let window = get_config(CFG_WINDOW_NS, DEFAULT_WINDOW_NS);
-    let src_ip = pkt.src_ip_v4();
+    let syn = pkt.protocol == IpProto::Tcp as u8 && pkt.tcp_flags & (TCP_SYN | TCP_ACK) == TCP_SYN;
+    let udp = pkt.protocol == IpProto::Udp as u8;
+    let dns = udp && pkt.dst_port == 53;
 
-    if check_rate(
-        &IPV4_PACKET_RATE_MAP,
-        &src_ip,
+    let Some(rates) = map.get_ptr_mut(key) else {
+        let fresh = RateState {
+            count: 1,
+            window_start: now,
+        };
+        let rates = SourceRates {
+            packet: fresh,
+            syn: if syn { fresh } else { IDLE },
+            udp: if udp { fresh } else { IDLE },
+            dns: if dns { fresh } else { IDLE },
+        };
+        let _ = map.insert(key, &rates, 0);
+        return None;
+    };
+
+    let settings = RATE_LIMIT_CONFIG.get(0).copied().unwrap_or_default();
+    let window = or_default(settings.window_ns, DEFAULT_WINDOW_NS);
+    let rates = unsafe { &mut *rates };
+    if exceeded(
+        &mut rates.packet,
         now,
         window,
-        get_config(CFG_PACKET_RATE, DEFAULT_PACKET_RATE),
+        or_default(settings.packet, DEFAULT_PACKET_RATE),
     ) {
         return Some(DROP_REASON_RATE_LIMIT_PKT);
     }
-
-    if is_syn_only(pkt)
-        && check_rate(
-            &IPV4_SYN_RATE_MAP,
-            &src_ip,
-            now,
-            window,
-            get_config(CFG_SYN_RATE, DEFAULT_SYN_RATE),
-        )
-    {
+    if syn && exceeded(&mut rates.syn, now, window, or_default(settings.syn, DEFAULT_SYN_RATE)) {
         return Some(DROP_REASON_RATE_LIMIT_SYN);
     }
-
-    if pkt.protocol == IpProto::Udp as u8
-        && check_rate(
-            &IPV4_UDP_RATE_MAP,
-            &src_ip,
-            now,
-            window,
-            get_config(CFG_UDP_RATE, DEFAULT_UDP_RATE),
-        )
-    {
+    if udp && exceeded(&mut rates.udp, now, window, or_default(settings.udp, DEFAULT_UDP_RATE)) {
         return Some(DROP_REASON_RATE_LIMIT_UDP);
     }
-
-    if pkt.protocol == IpProto::Udp as u8
-        && pkt.dst_port == 53
-        && check_rate(
-            &IPV4_DNS_RATE_MAP,
-            &src_ip,
-            now,
-            window,
-            get_config(CFG_DNS_RATE, DEFAULT_DNS_RATE),
-        )
-    {
+    if dns && exceeded(&mut rates.dns, now, window, or_default(settings.dns, DEFAULT_DNS_RATE)) {
         return Some(DROP_REASON_RATE_LIMIT_DNS);
     }
-
     None
 }
 
 #[inline(always)]
-fn ipv6_should_drop(pkt: &ParsedPacket) -> Option<u8> {
-    let now = unsafe { bpf_ktime_get_ns() };
-    let window = get_config(CFG_WINDOW_NS, DEFAULT_WINDOW_NS);
-    let src_ip = pkt.src_ip_v6();
+fn or_default(value: u64, default: u64) -> u64 {
+    if value > 0 { value } else { default }
+}
 
-    if check_rate(
-        &IPV6_PACKET_RATE_MAP,
-        &src_ip,
-        now,
-        window,
-        get_config(CFG_PACKET_RATE, DEFAULT_PACKET_RATE),
-    ) {
-        return Some(DROP_REASON_RATE_LIMIT_PKT);
+#[inline(always)]
+fn exceeded(state: &mut RateState, now: u64, window: u64, limit: u64) -> bool {
+    if state.count == 0 || now - state.window_start >= window {
+        state.count = 1;
+        state.window_start = now;
+        return false;
     }
-
-    if is_syn_only(pkt)
-        && check_rate(
-            &IPV6_SYN_RATE_MAP,
-            &src_ip,
-            now,
-            window,
-            get_config(CFG_SYN_RATE, DEFAULT_SYN_RATE),
-        )
-    {
-        return Some(DROP_REASON_RATE_LIMIT_SYN);
-    }
-
-    if pkt.protocol == IpProto::Udp as u8
-        && check_rate(
-            &IPV6_UDP_RATE_MAP,
-            &src_ip,
-            now,
-            window,
-            get_config(CFG_UDP_RATE, DEFAULT_UDP_RATE),
-        )
-    {
-        return Some(DROP_REASON_RATE_LIMIT_UDP);
-    }
-
-    if pkt.protocol == IpProto::Udp as u8
-        && pkt.dst_port == 53
-        && check_rate(
-            &IPV6_DNS_RATE_MAP,
-            &src_ip,
-            now,
-            window,
-            get_config(CFG_DNS_RATE, DEFAULT_DNS_RATE),
-        )
-    {
-        return Some(DROP_REASON_RATE_LIMIT_DNS);
-    }
-
-    None
+    state.count += 1;
+    state.count > limit
 }
