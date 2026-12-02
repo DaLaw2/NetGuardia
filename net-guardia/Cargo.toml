@@ -91,6 +91,7 @@ dotenvy = { workspace = true }
 
 [dev-dependencies]
 net-guardia-abi = { workspace = true, features = ["user", "kernel"] }
+etherparse = "=0.21.1"
 
 [[bin]]
 name = "net-guardia"

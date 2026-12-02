@@ -4,6 +4,8 @@ pub mod drop_monitor;
 pub mod frame_mirror;
 pub mod geo_block;
 pub mod prefix_aggregate;
+#[cfg(test)]
+mod prog_run_test;
 pub mod protocol_filter;
 pub mod rate_limit;
 pub mod xsk_manager;
