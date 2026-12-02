@@ -439,6 +439,7 @@ struct XskPair {
     tx_batch_size: usize,
     tx_packet_buf: Vec<Vec<u8>>,
     tx_frame_buf: Vec<FrameDesc>,
+    tx_in_flight: usize,
 }
 
 impl XskPair {
@@ -522,6 +523,7 @@ impl XskPair {
             tx_batch_size: config.xsk_tx_batch_size,
             tx_packet_buf: Vec::with_capacity(config.xsk_tx_batch_size),
             tx_frame_buf: Vec::with_capacity(config.xsk_tx_batch_size),
+            tx_in_flight: 0,
         };
 
         Ok(xsk_pair)
@@ -575,6 +577,7 @@ impl XskPair {
             for desc in comp_descs.iter().take(nb_completed) {
                 self.frame_pool.push(*desc);
             }
+            self.tx_in_flight = self.tx_in_flight.saturating_sub(nb_completed);
         }
 
         Ok(nb_completed)
@@ -646,6 +649,9 @@ impl XskPair {
         }
 
         if self.tx_packet_buf.is_empty() {
+            if self.tx_in_flight > 0 {
+                self.kick_tx();
+            }
             return Ok(0);
         }
 
@@ -693,11 +699,8 @@ impl XskPair {
             }
         }
 
-        if let Err(e) = self.tx.wakeup()
-            && e.kind() != ErrorKind::WouldBlock
-        {
-            log!(EbpfLog::TXWakeupFailed(e.to_string()));
-        }
+        self.tx_in_flight += nb_submitted;
+        self.kick_tx();
         let dropped = total_packets - nb_submitted;
         if dropped > 0 {
             log!(EbpfLog::FramePoolExhausted(dropped));
@@ -707,6 +710,14 @@ impl XskPair {
         }
 
         Ok(nb_submitted)
+    }
+
+    fn kick_tx(&self) {
+        if let Err(e) = self.tx.wakeup()
+            && e.kind() != ErrorKind::WouldBlock
+        {
+            log!(EbpfLog::TXWakeupFailed(e.to_string()));
+        }
     }
 }
 
