@@ -4,7 +4,6 @@ on:
   push:
     branches: [master, dalaw2-dev]
   pull_request:
-    branches: [master, dalaw2-dev]
 
 env:
   CARGO_TERM_COLOR: always
@@ -88,6 +87,12 @@ jobs:
 
       - name: cargo test net-guardia-abi kernel parsers
         run: cargo test -p net-guardia-abi --features user,kernel
+
+      - name: BPF_PROG_RUN tests on the compiled XDP programs
+        run: |
+          bin=$(cargo test -p net-guardia --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "net-guardia") | .executable')
+          sudo "$bin" prog_run --ignored --test-threads=1
 
       - name: cargo clippy default workspace members
         run: cargo clippy -- -D warnings
