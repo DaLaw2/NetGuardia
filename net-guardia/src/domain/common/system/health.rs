@@ -30,7 +30,7 @@ impl QueueCoverage {
         self.total > 0 && self.bound() == self.total
     }
 
-    fn describe(&self, direction: &str) -> String {
+    pub fn describe(&self, direction: &str) -> String {
         let unbound: Vec<String> = (0..self.total)
             .filter(|queue_id| self.bound_mask & 1u64.checked_shl(*queue_id).unwrap_or(0) == 0)
             .map(|queue_id| queue_id.to_string())

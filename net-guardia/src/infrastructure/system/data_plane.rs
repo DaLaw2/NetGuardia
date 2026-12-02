@@ -1,12 +1,13 @@
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use aya::Ebpf;
 use aya::programs::xdp::XdpLinkId;
 use macros::log;
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio::time::{interval, sleep};
 
 use crate::adapter::ebpf::EbpfServices;
@@ -28,6 +29,7 @@ use crate::interface::system::audit::AuditRepo;
 const ATTACH_RETRY_INITIAL: Duration = Duration::from_secs(5);
 const ATTACH_RETRY_MAX: Duration = Duration::from_secs(300);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const RECOVERY_HOLD: Duration = Duration::from_secs(30);
 
 pub struct XdpBringup {
     pub programs: XdpPrograms,
@@ -40,7 +42,7 @@ pub struct XdpBringup {
 }
 
 impl XdpBringup {
-    pub async fn try_attach(&mut self) -> bool {
+    pub fn attach(&mut self) -> bool {
         let ingress = attach_xdp(&mut self.programs.ingress, &self.ingress_ifname);
         let egress = attach_xdp(&mut self.programs.egress, &self.egress_ifname);
         let (ingress_mode, egress_mode) = match (ingress, egress) {
@@ -60,17 +62,19 @@ impl XdpBringup {
         next_state.xdp.ingress_mode = ingress_mode;
         next_state.xdp.egress_mode = egress_mode;
         self.runtime_state.store(Arc::new(next_state));
+        true
+    }
 
+    pub async fn start_forwarding(&self) {
         if let Err(e) = self.services.clone().run(self.packet_sink.clone()).await {
             log!(EbpfLog::XskSetupFailed(e.to_string()));
         }
         self.attached.store(true, Ordering::Release);
-        true
     }
 
-    pub async fn hold(mut self, attached: bool, mut shutdown: oneshot::Receiver<()>) {
+    pub async fn hold(mut self, forwarding: bool, mut shutdown: oneshot::Receiver<()>) {
         let mut backoff = Backoff::new(ATTACH_RETRY_INITIAL, ATTACH_RETRY_MAX);
-        let mut attached = attached;
+        let mut attached = forwarding;
         while !attached {
             let delay = backoff.next_delay();
             log!(SystemLog::XdpAttachRetryScheduled(delay.as_secs()));
@@ -78,9 +82,16 @@ impl XdpBringup {
                 _ = &mut shutdown => return,
                 _ = sleep(delay) => {}
             }
-            attached = self.try_attach().await;
+            attached = self.attach();
+        }
+        if !forwarding {
+            if !matches!(shutdown.try_recv(), Err(TryRecvError::Empty)) {
+                return;
+            }
+            self.start_forwarding().await;
         }
         shutdown.await.ok();
+        self.services.clone().terminate();
     }
 }
 
@@ -97,7 +108,7 @@ pub struct DataPlaneHealthMonitor {
     readiness: Arc<ReadinessState>,
     audit: Arc<dyn AuditRepo>,
     notifier: Option<Arc<dyn AlertNotifier>>,
-    current: EbpfHealth,
+    gate: HealthGate,
 }
 
 impl DataPlaneHealthMonitor {
@@ -116,7 +127,7 @@ impl DataPlaneHealthMonitor {
             readiness,
             audit,
             notifier,
-            current: EbpfHealth::Healthy,
+            gate: HealthGate::new(),
         }
     }
 
@@ -125,17 +136,19 @@ impl DataPlaneHealthMonitor {
         let (ingress, egress) = self.xsk_manager.coverage();
         let next = EbpfHealth::derive(attached, ingress, egress);
         self.readiness.ebpf_attached.store(attached, Ordering::SeqCst);
-        if next == self.current {
+        let Some(kind_changed) = self.gate.observe(next, Instant::now()) else {
             return;
-        }
-        self.health.store(Arc::new(next.clone()));
-        match &next {
+        };
+        let published = self.gate.published.clone();
+        self.health.store(Arc::new(published.clone()));
+        match &published {
             EbpfHealth::Healthy => log!(SystemLog::DataPlaneRecovered),
-            EbpfHealth::Degraded { .. } => log!(SystemLog::DataPlaneDegraded(next.public_message())),
+            EbpfHealth::Degraded { .. } => log!(SystemLog::DataPlaneDegraded(published.public_message())),
             EbpfHealth::Unavailable => log!(SystemLog::DataPlaneUnavailable),
         }
-        self.report(&next);
-        self.current = next;
+        if kind_changed {
+            self.report(&published);
+        }
     }
 
     fn report(&self, health: &EbpfHealth) {
@@ -173,18 +186,94 @@ impl DataPlaneHealthMonitor {
     }
 }
 
+struct HealthGate {
+    published: EbpfHealth,
+    healthy_since: Option<Instant>,
+}
+
+impl HealthGate {
+    fn new() -> Self {
+        Self {
+            published: EbpfHealth::Healthy,
+            healthy_since: None,
+        }
+    }
+
+    fn observe(&mut self, next: EbpfHealth, now: Instant) -> Option<bool> {
+        if next == EbpfHealth::Healthy {
+            if self.published == EbpfHealth::Healthy {
+                return None;
+            }
+            let since = *self.healthy_since.get_or_insert(now);
+            if now.duration_since(since) < RECOVERY_HOLD {
+                return None;
+            }
+            self.healthy_since = None;
+            self.published = EbpfHealth::Healthy;
+            return Some(true);
+        }
+        self.healthy_since = None;
+        if next == self.published {
+            return None;
+        }
+        let kind_changed = mem::discriminant(&next) != mem::discriminant(&self.published);
+        self.published = next;
+        Some(kind_changed)
+    }
+}
+
 fn transition_notice(health: &EbpfHealth) -> String {
     match health {
         EbpfHealth::Healthy => {
             "NetGuardia data plane recovered: XDP attached on both interfaces and every AF_XDP queue bound.".to_string()
         }
-        EbpfHealth::Degraded { .. } => format!(
-            "NetGuardia data plane degraded: {} Traffic on unbound queues passes through the kernel uninspected.",
-            health.public_message()
+        EbpfHealth::Degraded { ingress, egress } => format!(
+            "NetGuardia data plane degraded: {}, {}. XDP filtering is active on all traffic; traffic on unbound \
+             queues is forwarded by the kernel without userspace inspection (ML/Suricata).",
+            ingress.describe("ingress"),
+            egress.describe("egress")
         ),
         EbpfHealth::Unavailable => {
             "NetGuardia data plane unavailable: XDP is not attached, traffic passes through the kernel unfiltered."
                 .to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::common::system::health::QueueCoverage;
+
+    fn degraded(bound_mask: u64) -> EbpfHealth {
+        let full = QueueCoverage {
+            bound_mask: 0b11,
+            total: 2,
+        };
+        EbpfHealth::Degraded {
+            ingress: QueueCoverage { bound_mask, total: 2 },
+            egress: full,
+        }
+    }
+
+    #[test]
+    fn recovery_is_reported_only_after_staying_healthy_and_count_changes_do_not_notify() {
+        let start = Instant::now();
+        let mut gate = HealthGate::new();
+
+        assert_eq!(gate.observe(degraded(0b01), start), Some(true));
+        assert_eq!(gate.observe(degraded(0b00), start), Some(false));
+
+        assert_eq!(gate.observe(EbpfHealth::Healthy, start + Duration::from_secs(1)), None);
+        assert_eq!(gate.observe(degraded(0b00), start + Duration::from_secs(2)), None);
+        assert_eq!(gate.observe(EbpfHealth::Healthy, start + Duration::from_secs(3)), None);
+        assert_eq!(gate.observe(EbpfHealth::Healthy, start + Duration::from_secs(32)), None);
+        assert_eq!(gate.published, degraded(0b00));
+
+        assert_eq!(
+            gate.observe(EbpfHealth::Healthy, start + Duration::from_secs(33)),
+            Some(true)
+        );
+        assert_eq!(gate.published, EbpfHealth::Healthy);
     }
 }

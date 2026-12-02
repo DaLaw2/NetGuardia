@@ -163,14 +163,18 @@ impl XskManager {
             None
         };
 
-        let ingress_tx: Vec<_> = (0..ingress_queues).map(|_| bounded(network.channel_size)).collect();
-        let egress_tx: Vec<_> = (0..egress_queues).map(|_| bounded(network.channel_size)).collect();
+        let (ingress_senders, ingress_receivers): (Vec<_>, Vec<_>) =
+            (0..ingress_queues).map(|_| bounded(network.channel_size)).unzip();
+        let (egress_senders, egress_receivers): (Vec<_>, Vec<_>) =
+            (0..egress_queues).map(|_| bounded(network.channel_size)).unzip();
 
         for queue_id in 0..ingress_queues {
-            let forward = (
-                egress_tx[(queue_id % egress_queues) as usize].0.clone(),
-                ingress_tx[queue_id as usize].1.clone(),
-            );
+            let forward = Forwarder {
+                peers: egress_senders.clone(),
+                peer_status: self.egress_status.clone(),
+                default: (queue_id % egress_queues) as usize,
+            };
+            let receiver = ingress_receivers[queue_id as usize].clone();
             let worker = QueueWorker {
                 direction: Direction::Ingress,
                 queue_id,
@@ -178,14 +182,16 @@ impl XskManager {
                 sink: sink.clone(),
                 mirror: mirror.clone(),
             };
-            shutdowns.push(self.spawn_queue(worker, forward));
+            shutdowns.push(self.spawn_queue(worker, forward, receiver));
         }
 
         for queue_id in 0..egress_queues {
-            let forward = (
-                ingress_tx[(queue_id % ingress_queues) as usize].0.clone(),
-                egress_tx[queue_id as usize].1.clone(),
-            );
+            let forward = Forwarder {
+                peers: ingress_senders.clone(),
+                peer_status: self.ingress_status.clone(),
+                default: (queue_id % ingress_queues) as usize,
+            };
+            let receiver = egress_receivers[queue_id as usize].clone();
             let worker = QueueWorker {
                 direction: Direction::Egress,
                 queue_id,
@@ -193,7 +199,7 @@ impl XskManager {
                 sink: sink.clone(),
                 mirror: mirror.clone(),
             };
-            shutdowns.push(self.spawn_queue(worker, forward));
+            shutdowns.push(self.spawn_queue(worker, forward, receiver));
         }
 
         Ok(())
@@ -202,7 +208,8 @@ impl XskManager {
     fn spawn_queue(
         self: &Arc<Self>,
         worker: QueueWorker,
-        (forward_tx, forward_rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>),
+        forward: Forwarder,
+        forward_rx: Receiver<Vec<u8>>,
     ) -> oneshot::Sender<()> {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let queue = SupervisedQueue {
@@ -224,7 +231,7 @@ impl XskManager {
             let mut stop = StopSignal::new(shutdown_rx);
             let backoff = Backoff::new(QUEUE_RETRY_INITIAL, QUEUE_RETRY_MAX);
             supervise(&queue, first, &mut stop, backoff, bind, |mut pair: XskPair, stop| {
-                pair.poll(&forward_tx, &forward_rx, stop)
+                pair.poll(&forward, &forward_rx, stop)
             });
             log!(EbpfLog::XSKShutdown);
         });
@@ -254,6 +261,27 @@ impl XskManager {
             .map_err(EbpfError::AfXdpSetFailed)?;
         Ok(())
     }
+}
+
+struct Forwarder {
+    peers: Vec<Sender<Vec<u8>>>,
+    peer_status: Arc<QueueStatus>,
+    default: usize,
+}
+
+impl Forwarder {
+    fn target(&self) -> &Sender<Vec<u8>> {
+        let bound_mask = self.peer_status.bound.load(Ordering::Acquire);
+        let index = forward_target(self.default, self.peers.len(), bound_mask);
+        &self.peers[index]
+    }
+}
+
+fn forward_target(default: usize, peer_count: usize, bound_mask: u64) -> usize {
+    (0..peer_count)
+        .map(|offset| (default + offset) % peer_count)
+        .find(|&index| bound_mask & 1u64.checked_shl(index as u32).unwrap_or(0) != 0)
+        .unwrap_or(default)
 }
 
 struct QueueWorker {
@@ -499,7 +527,7 @@ impl XskPair {
         Ok(xsk_pair)
     }
 
-    fn poll(&mut self, forward_tx: &Sender<Vec<u8>>, forward_rx: &Receiver<Vec<u8>>, stop: &mut StopSignal) {
+    fn poll(&mut self, forward: &Forwarder, forward_rx: &Receiver<Vec<u8>>, stop: &mut StopSignal) {
         let mut idle_count: u32 = 0;
         let mut buffer_pool = BufferPool::new(self.buffer_pool_capacity, self.packet_buffer_size);
         let mut comp_descs = vec![FrameDesc::default(); self.completion_batch_size];
@@ -513,7 +541,7 @@ impl XskPair {
                 Err(e) => log!(EbpfLog::CompQueueError(format!("{:?}", e))),
             }
 
-            match self.process_rx_queue(forward_tx, &mut buffer_pool, &mut rx_descs) {
+            match self.process_rx_queue(forward, &mut buffer_pool, &mut rx_descs) {
                 Ok(count) => total_activity += count,
                 Err(e) => log!(EbpfLog::RXQueueError(format!("{:?}", e))),
             }
@@ -554,13 +582,14 @@ impl XskPair {
 
     fn process_rx_queue(
         &mut self,
-        forward_tx: &Sender<Vec<u8>>,
+        forward: &Forwarder,
         buffer_pool: &mut BufferPool,
         rx_descs: &mut [FrameDesc],
     ) -> Result<usize, EbpfError> {
         let rx_count = unsafe { self.rx.consume(rx_descs) };
 
         if rx_count > 0 {
+            let forward_tx = forward.target();
             let is_ingress = self.direction == Direction::Ingress;
             let timestamp_us = current_timestamp_us();
 
@@ -693,6 +722,14 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn forwarding_falls_back_to_the_next_bound_peer_queue() {
+        assert_eq!(forward_target(1, 4, 0b1111), 1);
+        assert_eq!(forward_target(1, 4, 0b1001), 3);
+        assert_eq!(forward_target(3, 4, 0b0011), 0);
+        assert_eq!(forward_target(2, 4, 0), 2);
+    }
 
     #[test]
     fn panicking_queue_worker_is_reported_unbound_and_bound_again() {

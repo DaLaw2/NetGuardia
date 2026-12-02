@@ -72,16 +72,19 @@ pub async fn start_data_plane(system: &mut System) -> Result<(), Error> {
                 egress_ifname: cfg.ebpf.egress_ifname.clone(),
             };
             drop(cfg);
-            let attached_now = bringup.try_attach().await;
-            Some((bringup, attached_now))
+            let forwarding = bringup.attach();
+            if forwarding {
+                bringup.start_forwarding().await;
+            }
+            Some((bringup, forwarding))
         }
         None => None,
     };
 
     monitor.evaluate();
-    if let Some((bringup, attached_now)) = bringup {
+    if let Some((bringup, forwarding)) = bringup {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let handle = tokio::spawn(bringup.hold(attached_now, shutdown_rx));
+        let handle = tokio::spawn(bringup.hold(forwarding, shutdown_rx));
         system.lifecycle.graceful("xdp_bringup", shutdown_tx, handle);
     }
     system.lifecycle.spawn("data_plane_health", monitor.run());
