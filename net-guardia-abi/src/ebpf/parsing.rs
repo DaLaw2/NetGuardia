@@ -90,7 +90,15 @@ unsafe fn parse_ipv4_packet(
         } else {
             Fragment::Whole
         };
-        Some(fill_l4(start, end, l4_start, transport_len, ipv4.proto, fragment, t))
+        Some(fill_l4::<false>(
+            start,
+            end,
+            l4_start,
+            transport_len,
+            ipv4.proto,
+            fragment,
+            t,
+        ))
     }
 }
 
@@ -127,7 +135,15 @@ unsafe fn parse_ipv6_packet(
             clear_l4(t);
             return Some(HeaderChain::Truncated);
         }
-        Some(fill_l4(start, end, l4_start, payload_len - ext_len, proto, fragment, t))
+        Some(fill_l4::<true>(
+            start,
+            end,
+            l4_start,
+            payload_len - ext_len,
+            proto,
+            fragment,
+            t,
+        ))
     }
 }
 
@@ -168,7 +184,7 @@ fn walk_ipv6_ext_headers(start: usize, end: usize, ext_start: usize, first: u8) 
 }
 
 #[inline(always)]
-unsafe fn fill_l4(
+unsafe fn fill_l4<const IPV6: bool>(
     start: usize,
     end: usize,
     l4_start: usize,
@@ -184,16 +200,7 @@ unsafe fn fill_l4(
     } else if is_tcp {
         unsafe { parse_tcp(start, end, l4_start, transport_len) }
     } else if is_udp {
-        unsafe {
-            parse_udp(
-                start,
-                end,
-                l4_start,
-                transport_len,
-                fragment == Fragment::First,
-                t.ip_version == IpVersion::V6.as_u8(),
-            )
-        }
+        unsafe { parse_udp::<IPV6>(start, end, l4_start, transport_len, fragment == Fragment::First) }
     } else {
         None
     };
@@ -286,13 +293,12 @@ unsafe fn parse_tcp(
 }
 
 #[inline(always)]
-unsafe fn parse_udp(
+unsafe fn parse_udp<const IPV6: bool>(
     start: usize,
     end: usize,
     udp_start: usize,
     transport_len: usize,
     first_fragment: bool,
-    ipv6: bool,
 ) -> Option<(u16, u16, u8, usize, usize)> {
     let udp_ptr = checked_ptr(start, end, udp_start, size_of::<UdpHdr>())?;
     if transport_len < size_of::<UdpHdr>() {
@@ -301,7 +307,7 @@ unsafe fn parse_udp(
 
     let udp = unsafe { &*(udp_ptr as *const UdpHdr) };
     let udp_len = match udp.len() as usize {
-        0 if ipv6 => transport_len,
+        0 if IPV6 => transport_len,
         len => len,
     };
     if udp_len < size_of::<UdpHdr>() || (udp_len > transport_len && !first_fragment) {

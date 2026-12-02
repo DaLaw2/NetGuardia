@@ -2,7 +2,6 @@ use crate::model::ip_address::{AddrPortV4, AddrPortV6};
 
 #[repr(C, align(8))]
 pub struct ParsedPacket {
-    pub timestamp_ns: u64,
     pub src_ip: [u8; 16],
     pub dst_ip: [u8; 16],
     pub packet_length: u32,
