@@ -1,6 +1,6 @@
 use std::str;
 
-use net_guardia_abi::model::dns_suffix::{DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsLabelOffsets, DnsSuffix, DnsWireName};
+use net_guardia_abi::model::dns_suffix::{DNS_LABEL_MARK, DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsSuffix, DnsWireName};
 
 use crate::domain::data_plane::error::EbpfError;
 
@@ -35,9 +35,8 @@ pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
     wire.len = wire_len as u32 + 1;
 
     let mut suffix = DnsSuffix::zeroed();
-    let mut labels = DnsLabelOffsets::zeroed();
     let prefix_len = suffix
-        .encode(&mut labels, &mut wire)
+        .encode(&mut wire)
         .ok_or_else(|| EbpfError::InvalidDnsDomain(format!("'{domain}' cannot be encoded")))?;
     suffix.data[(prefix_len / 8) as usize..].fill(0);
     Ok(DnsBlacklistKey { prefix_len, suffix })
@@ -45,19 +44,17 @@ pub fn blacklist_key(domain: &str) -> Result<DnsBlacklistKey, EbpfError> {
 
 pub fn domain_from_key(prefix_len: u32, suffix: &DnsSuffix) -> Option<String> {
     let len = (prefix_len / 8) as usize;
-    let data = suffix.data.get(..len)?;
+    let wire: Vec<u8> = suffix.data.get(..len)?.iter().rev().copied().collect();
+    let (&0, wire) = wire.split_last()? else {
+        return None;
+    };
     let mut labels = Vec::new();
     let mut pos = 0;
-    while pos < len {
-        let label_len = data[pos] as usize;
-        let label = data.get(pos + 1..pos + 1 + label_len)?;
-        if label_len == 0 {
-            return None;
-        }
-        labels.push(str::from_utf8(label).ok()?);
+    while pos < wire.len() {
+        let label_len = wire[pos].checked_sub(DNS_LABEL_MARK).filter(|&len| len > 0)? as usize;
+        labels.push(str::from_utf8(wire.get(pos + 1..pos + 1 + label_len)?).ok()?);
         pos += 1 + label_len;
     }
-    labels.reverse();
     if labels.is_empty() {
         None
     } else {
@@ -106,7 +103,6 @@ mod tests {
         let mut suffix = DnsSuffix::zeroed();
         let mut scratch = DnsQueryScratch {
             name: DnsWireName::zeroed(),
-            labels: DnsLabelOffsets::zeroed(),
         };
         let prefix_len = encode_query_name(start, end, &pkt, &mut scratch, &mut suffix)?;
         Some((prefix_len, suffix))
@@ -129,6 +125,16 @@ mod tests {
         assert!(trie_matches(&entry, &exact));
         assert!(trie_matches(&entry, &child));
         assert!(!trie_matches(&entry, &other));
+    }
+
+    #[test]
+    fn listed_domain_is_recovered_from_its_key() {
+        let key = blacklist_key("Evil.Example.COM").expect("valid domain");
+
+        assert_eq!(
+            domain_from_key(key.prefix_len, &key.suffix).as_deref(),
+            Some("evil.example.com")
+        );
     }
 
     #[test]
