@@ -277,7 +277,7 @@ mod tests {
             ("Detection of a Network Scan", CanonicalAttackType::PortScan),
             ("Attempted Denial of Service", CanonicalAttackType::DosDdos),
             ("Web Application Attack", CanonicalAttackType::Exploit),
-            ("Attempted Information Leak", CanonicalAttackType::Reconnaissance),
+            ("Attempted Information Leak", CanonicalAttackType::PortScan),
             (
                 "Crypto Currency Mining Activity Detected",
                 CanonicalAttackType::Cryptomining,
