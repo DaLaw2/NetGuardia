@@ -16,7 +16,6 @@ pub enum CanonicalAttackType {
     Xss,
     Exploit,
     LateralMovement,
-    Reconnaissance,
     Cryptomining,
     DosDdos,
     BotActivity,
@@ -34,7 +33,6 @@ impl CanonicalAttackType {
             Self::Xss => "xss",
             Self::Exploit => "exploit",
             Self::LateralMovement => "lateral_movement",
-            Self::Reconnaissance => "reconnaissance",
             Self::Cryptomining => "cryptomining",
             Self::DosDdos => "dos_ddos",
             Self::BotActivity => "bot_activity",
@@ -51,7 +49,6 @@ impl CanonicalAttackType {
         Self::Xss,
         Self::Exploit,
         Self::LateralMovement,
-        Self::Reconnaissance,
         Self::Cryptomining,
         Self::DosDdos,
         Self::BotActivity,
@@ -90,8 +87,7 @@ pub fn translate(source: DetectionSource, raw_label: &str) -> CanonicalAttackTyp
 fn translate_ml(label: &str) -> CanonicalAttackType {
     match label {
         "brute force" | "brute_force" | "bruteforce" => CanonicalAttackType::BruteForce,
-        "port_scan" | "portscan" => CanonicalAttackType::PortScan,
-        "reconnaissance" | "recon" => CanonicalAttackType::Reconnaissance,
+        "port_scan" | "portscan" | "reconnaissance" | "recon" => CanonicalAttackType::PortScan,
         "c2 communication" | "c2" | "c2_beacon" | "command_and_control" => CanonicalAttackType::C2Beacon,
         "dns tunneling" | "dns_tunnel" | "dns tunnel" => CanonicalAttackType::DnsTunnel,
         "sql injection" | "sql_injection" | "sqli" => CanonicalAttackType::SqlInjection,
@@ -163,9 +159,8 @@ fn suricata_classtype(label: &str) -> &str {
 
 fn translate_suricata(label: &str) -> CanonicalAttackType {
     match suricata_classtype(label) {
-        "network-scan" => CanonicalAttackType::PortScan,
-        "attempted-recon" | "successful-recon-limited" | "successful-recon-largescale" => {
-            CanonicalAttackType::Reconnaissance
+        "network-scan" | "attempted-recon" | "successful-recon-limited" | "successful-recon-largescale" => {
+            CanonicalAttackType::PortScan
         }
         "attempted-admin" | "successful-admin" | "attempted-user" | "successful-user" | "shellcode-detect"
         | "attempted-exploit" | "exploit-kit" | "targeted-activity" => CanonicalAttackType::Exploit,
@@ -186,6 +181,7 @@ fn translate_suricata(label: &str) -> CanonicalAttackType {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::response::defaults::DEFAULT_PLAYBOOKS;
 
     #[test]
     fn wire_format_roundtrip() {
@@ -206,7 +202,7 @@ mod tests {
     fn ml_v10_class_names_translate() {
         let cases = [
             ("Brute Force", CanonicalAttackType::BruteForce),
-            ("Reconnaissance", CanonicalAttackType::Reconnaissance),
+            ("Reconnaissance", CanonicalAttackType::PortScan),
             ("C2 Communication", CanonicalAttackType::C2Beacon),
             ("DoS/DDoS", CanonicalAttackType::DosDdos),
             ("Exploitation", CanonicalAttackType::Exploit),
@@ -220,6 +216,25 @@ mod tests {
                 translate(DetectionSource::ML, raw),
                 expected,
                 "ML class {raw:?} must translate to {expected:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn reconnaissance_detections_reach_default_port_scan_playbook() {
+        let port_scan_trigger = DEFAULT_PLAYBOOKS
+            .iter()
+            .find(|pb| pb.name == "port_scan_alert")
+            .map(|pb| pb.trigger_event);
+        for (source, raw) in [
+            (DetectionSource::ML, "Reconnaissance"),
+            (DetectionSource::Suricata, "attempted-recon"),
+            (DetectionSource::Suricata, "Attempted Information Leak"),
+        ] {
+            assert_eq!(
+                Some(translate(source, raw).as_str()),
+                port_scan_trigger,
+                "{source:?} {raw:?}"
             );
         }
     }
@@ -258,7 +273,7 @@ mod tests {
             ("attempted-admin", CanonicalAttackType::Exploit),
             ("web-application-attack", CanonicalAttackType::Exploit),
             ("trojan-activity", CanonicalAttackType::C2Beacon),
-            ("attempted-recon", CanonicalAttackType::Reconnaissance),
+            ("attempted-recon", CanonicalAttackType::PortScan),
             ("attempted-dos", CanonicalAttackType::DosDdos),
             ("coin-mining", CanonicalAttackType::Cryptomining),
             ("brute-force", CanonicalAttackType::BruteForce),
