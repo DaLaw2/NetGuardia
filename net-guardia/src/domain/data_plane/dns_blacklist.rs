@@ -1,6 +1,6 @@
 use std::str;
 
-use net_guardia_abi::model::dns_suffix::{DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsSuffix, DnsWireName};
+use net_guardia_abi::model::dns_suffix::{DNS_LABEL_MARK, DNS_MAX_LABEL_LEN, DNS_SUFFIX_LEN, DnsSuffix, DnsWireName};
 
 use crate::domain::data_plane::error::EbpfError;
 
@@ -51,10 +51,7 @@ pub fn domain_from_key(prefix_len: u32, suffix: &DnsSuffix) -> Option<String> {
     let mut labels = Vec::new();
     let mut pos = 0;
     while pos < wire.len() {
-        let label_len = wire[pos] as usize;
-        if label_len == 0 {
-            return None;
-        }
+        let label_len = wire[pos].checked_sub(DNS_LABEL_MARK).filter(|&len| len > 0)? as usize;
         labels.push(str::from_utf8(wire.get(pos + 1..pos + 1 + label_len)?).ok()?);
         pos += 1 + label_len;
     }

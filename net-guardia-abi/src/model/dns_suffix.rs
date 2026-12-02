@@ -8,6 +8,7 @@ pub const DNS_MAX_LABEL_LEN: usize = 63;
 pub const DNS_MAX_LABELS: usize = 128;
 pub const DNS_SUFFIX_LEN: usize = 128;
 pub const DNS_WIRE_CAPACITY: usize = 512;
+pub const DNS_LABEL_MARK: u8 = 0x80;
 
 const WIRE_OFFSET_MASK: usize = DNS_WIRE_CAPACITY - 1;
 
@@ -47,6 +48,7 @@ impl DnsSuffix {
             if len > DNS_MAX_LABEL_LEN {
                 return None;
             }
+            name.data[terminator & WIRE_OFFSET_MASK] = len as u8 | DNS_LABEL_MARK;
             terminator += 1 + len;
             if terminator >= DNS_MAX_NAME_LEN {
                 return None;
@@ -126,7 +128,7 @@ mod tests {
         let (suffix, bits) = encode("Evil.Example.COM");
 
         assert_eq!(bits, 18 * 8);
-        assert_eq!(&suffix.data[..18], b"\x00moc\x03elpmaxe\x07live\x04");
+        assert_eq!(&suffix.data[..18], b"\x00moc\x83elpmaxe\x87live\x84");
     }
 
     #[test]
@@ -143,6 +145,16 @@ mod tests {
             "evil.example.com.au",
         ] {
             assert!(!trie_matches(&entry, &encode(name)), "{name} must not match");
+        }
+    }
+
+    #[test]
+    fn label_bytes_equal_to_a_length_never_extend_a_label() {
+        let label = "a".repeat(48);
+        let entry = encode(&std::format!("{label}.com"));
+
+        for name in [std::format!("0{label}.com"), std::format!("-{label}.com")] {
+            assert!(!trie_matches(&entry, &encode(&name)), "{name} must not match");
         }
     }
 

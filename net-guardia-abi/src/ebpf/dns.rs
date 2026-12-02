@@ -137,6 +137,6 @@ mod tests {
 
         let (suffix, bits) = encode_frame(&frame).expect("query");
         assert_eq!(bits, 10 * 8);
-        assert_eq!(&suffix.data[..10], b"\x00moc\x03live\x04");
+        assert_eq!(&suffix.data[..10], b"\x00moc\x83live\x84");
     }
 }
