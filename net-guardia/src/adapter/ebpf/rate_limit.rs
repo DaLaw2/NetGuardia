@@ -1,5 +1,6 @@
 use aya::Ebpf;
 use aya::maps::{Array, MapData};
+use net_guardia_abi::model::rate_limit::RateLimitSettings;
 use parking_lot::Mutex;
 
 use crate::domain::data_plane::error::EbpfError;
@@ -7,7 +8,7 @@ use crate::interface::data_plane::rate_limit_api::RateLimitPort;
 use crate::interface::error::Error;
 
 pub struct RateLimitConfig {
-    config_map: Mutex<Option<Array<MapData, u64>>>,
+    config_map: Mutex<Option<Array<MapData, RateLimitSettings>>>,
 }
 
 impl RateLimitConfig {
@@ -25,58 +26,60 @@ impl RateLimitConfig {
         }
     }
 
-    fn get_at(&self, index: u32) -> Result<u64, Error> {
+    fn get(&self, field: fn(&RateLimitSettings) -> u64) -> Result<u64, Error> {
         let guard = self.config_map.lock();
         let map = guard.as_ref().ok_or(EbpfError::NotLoaded)?;
-        let value = map.get(&index, 0).map_err(EbpfError::MapOperationError)?;
-        Ok(value)
+        let settings = map.get(&0, 0).map_err(EbpfError::MapOperationError)?;
+        Ok(field(&settings))
     }
 
-    fn set_at(&self, index: u32, value: u64) -> Result<(), Error> {
+    fn set(&self, update: impl FnOnce(&mut RateLimitSettings)) -> Result<(), Error> {
         let mut guard = self.config_map.lock();
         let map = guard.as_mut().ok_or(EbpfError::NotLoaded)?;
-        map.set(index, &value, 0).map_err(EbpfError::MapOperationError)?;
+        let mut settings = map.get(&0, 0).map_err(EbpfError::MapOperationError)?;
+        update(&mut settings);
+        map.set(0, &settings, 0).map_err(EbpfError::MapOperationError)?;
         Ok(())
     }
 
     pub fn get_packet_rate(&self) -> Result<u64, Error> {
-        self.get_at(0)
+        self.get(|s| s.packet)
     }
 
     pub fn get_syn_rate(&self) -> Result<u64, Error> {
-        self.get_at(1)
+        self.get(|s| s.syn)
     }
 
     pub fn get_udp_rate(&self) -> Result<u64, Error> {
-        self.get_at(2)
+        self.get(|s| s.udp)
     }
 
     pub fn get_dns_rate(&self) -> Result<u64, Error> {
-        self.get_at(3)
+        self.get(|s| s.dns)
     }
 
     pub fn get_window_ns(&self) -> Result<u64, Error> {
-        self.get_at(4)
+        self.get(|s| s.window_ns)
     }
 
     pub fn set_packet_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(0, rate)
+        self.set(|s| s.packet = rate)
     }
 
     pub fn set_syn_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(1, rate)
+        self.set(|s| s.syn = rate)
     }
 
     pub fn set_udp_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(2, rate)
+        self.set(|s| s.udp = rate)
     }
 
     pub fn set_dns_rate(&self, rate: u64) -> Result<(), Error> {
-        self.set_at(3, rate)
+        self.set(|s| s.dns = rate)
     }
 
     pub fn set_window_ns(&self, ns: u64) -> Result<(), Error> {
-        self.set_at(4, ns)
+        self.set(|s| s.window_ns = ns)
     }
 }
 
