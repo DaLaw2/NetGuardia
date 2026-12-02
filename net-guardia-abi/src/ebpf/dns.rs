@@ -1,7 +1,7 @@
 use network_types::ip::IpProto;
 
 use crate::define::offset::MAX_PAYLOAD_OFFSET;
-use crate::model::dns_suffix::{DNS_MAX_NAME_LEN, DnsLabelOffsets, DnsSuffix, DnsWireName};
+use crate::model::dns_suffix::{DNS_MAX_NAME_LEN, DnsSuffix, DnsWireName};
 use crate::model::parsed_packet::ParsedPacket;
 
 const DNS_PORT: u16 = 53;
@@ -15,7 +15,6 @@ const _: () = assert!(MAX_PAYLOAD_OFFSET <= PAYLOAD_OFFSET_MASK);
 #[repr(C)]
 pub struct DnsQueryScratch {
     pub name: DnsWireName,
-    pub labels: DnsLabelOffsets,
 }
 
 #[repr(C)]
@@ -68,7 +67,7 @@ pub fn encode_query_name(
         copied = index as u32 + 1;
     }
     scratch.name.len = copied;
-    suffix.encode(&mut scratch.labels, &mut scratch.name)
+    suffix.encode(&mut scratch.name)
 }
 
 #[cfg(test)]
@@ -106,7 +105,6 @@ mod tests {
         let mut suffix = DnsSuffix::zeroed();
         let mut scratch = DnsQueryScratch {
             name: DnsWireName::zeroed(),
-            labels: DnsLabelOffsets::zeroed(),
         };
         let bits = encode_query_name(start, end, &pkt, &mut scratch, &mut suffix)?;
         Some((suffix, bits))
@@ -138,7 +136,7 @@ mod tests {
         frame.extend_from_slice(udp);
 
         let (suffix, bits) = encode_frame(&frame).expect("query");
-        assert_eq!(bits, 9 * 8);
-        assert_eq!(&suffix.data[..9], b"\x03com\x04evil");
+        assert_eq!(bits, 10 * 8);
+        assert_eq!(&suffix.data[..10], b"\x00moc\x03live\x04");
     }
 }
