@@ -61,7 +61,7 @@ impl ModelWatcher {
         }
     }
 
-    pub async fn run(self) -> Result<(), MLError> {
+    pub async fn run(&self) -> Result<(), MLError> {
         if !self.change_source.model_dir_available() {
             log!(MLLog::InferenceFailed(
                 "ModelWatcher".to_string(),

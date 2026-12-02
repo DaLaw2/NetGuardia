@@ -65,5 +65,17 @@ loggable! {
 
         #[error("Data plane healthy: XDP attached on both interfaces and every AF_XDP queue bound")]
         DataPlaneRecovered => tracing::Level::INFO,
+
+        #[error("Background task '{task}' stopped ({reason}); restart attempt {attempt} in {delay_ms}ms")]
+        TaskRestarting { task: String, reason: String, attempt: u32, delay_ms: u128 } => tracing::Level::WARN,
+
+        #[error("Background task '{task}' failed and will not be restarted: {reason}")]
+        TaskFailed { task: String, reason: String } => tracing::Level::ERROR,
+
+        #[error("Background task '{task}' recovered after restart")]
+        TaskRecovered { task: String } => tracing::Level::INFO,
+
+        #[error("Withholding systemd watchdog ping: critical background task '{task}' has failed")]
+        WatchdogWithheld { task: String } => tracing::Level::ERROR,
     }
 }

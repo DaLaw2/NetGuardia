@@ -104,7 +104,7 @@ pub async fn start_inference(system: &System) -> Result<(), Error> {
 pub async fn start_response(system: &mut System) -> Result<(), Error> {
     let rate_limit_owner_runner;
     let soar_engine;
-    let mut threat_rx;
+    let threat_tx;
     let readiness;
     let ttl_scheduler;
     let alert_delivery_worker;
@@ -113,7 +113,7 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
         runtime.response.soar_engine.recover_active_blocks().await?;
         rate_limit_owner_runner = runtime.response.rate_limit_owner_runner.take();
         soar_engine = runtime.response.soar_engine.clone();
-        threat_rx = runtime.foundation.channels.threat_tx.subscribe();
+        threat_tx = runtime.foundation.channels.threat_tx.clone();
         readiness = runtime.foundation.readiness.clone();
         ttl_scheduler = runtime.response.ttl_scheduler.take();
         alert_delivery_worker = runtime.response.alert_delivery_worker.take();
@@ -128,30 +128,34 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
             runner.run().await;
         });
     }
-    system.lifecycle.spawn("soar_threat_consumer", async move {
-        log!(SoarLog::EngineStarted);
-        let semaphore = Arc::new(Semaphore::new(soar_engine.handle_concurrency()));
-        loop {
-            match threat_rx.recv().await {
-                Ok(event) => {
-                    let permit = match Arc::clone(&semaphore).acquire_owned().await {
-                        Ok(permit) => permit,
-                        Err(_) => break,
-                    };
-                    let engine = Arc::clone(&soar_engine);
-                    tokio::spawn(async move {
-                        if let Err(e) = engine.handle_threat_event(&event).await {
-                            log!(SoarLog::ThreatEventHandlingFailed(e.to_string()));
-                        }
-                        drop(permit);
-                    });
-                }
-                Err(RecvError::Lagged(n)) => {
-                    log!(SoarLog::ReceiverLagged(n));
-                }
-                Err(RecvError::Closed) => {
-                    log!(SoarLog::ChannelClosed);
-                    break;
+    system.lifecycle.spawn_restartable("soar_threat_consumer", move || {
+        let soar_engine = Arc::clone(&soar_engine);
+        let mut threat_rx = threat_tx.subscribe();
+        async move {
+            log!(SoarLog::EngineStarted);
+            let semaphore = Arc::new(Semaphore::new(soar_engine.handle_concurrency()));
+            loop {
+                match threat_rx.recv().await {
+                    Ok(event) => {
+                        let permit = match Arc::clone(&semaphore).acquire_owned().await {
+                            Ok(permit) => permit,
+                            Err(_) => break,
+                        };
+                        let engine = Arc::clone(&soar_engine);
+                        tokio::spawn(async move {
+                            if let Err(e) = engine.handle_threat_event(&event).await {
+                                log!(SoarLog::ThreatEventHandlingFailed(e.to_string()));
+                            }
+                            drop(permit);
+                        });
+                    }
+                    Err(RecvError::Lagged(n)) => {
+                        log!(SoarLog::ReceiverLagged(n));
+                    }
+                    Err(RecvError::Closed) => {
+                        log!(SoarLog::ChannelClosed);
+                        break;
+                    }
                 }
             }
         }
@@ -159,14 +163,18 @@ pub async fn start_response(system: &mut System) -> Result<(), Error> {
     readiness.soar_engine_running.store(true, Ordering::SeqCst);
 
     if let Some(ttl) = ttl_scheduler {
-        system.lifecycle.spawn("ttl_scheduler", async move {
-            log!(SoarLog::TtlSchedulerStarted);
-            let mut interval = interval(Duration::from_secs(60));
-            interval.tick().await;
-            loop {
+        let ttl = Arc::new(ttl);
+        system.lifecycle.spawn_restartable("ttl_scheduler", move || {
+            let ttl = Arc::clone(&ttl);
+            async move {
+                log!(SoarLog::TtlSchedulerStarted);
+                let mut interval = interval(Duration::from_secs(60));
                 interval.tick().await;
-                if let Err(e) = ttl.sweep().await {
-                    log!(SoarLog::TtlSweepFailed(e.to_string()));
+                loop {
+                    interval.tick().await;
+                    if let Err(e) = ttl.sweep().await {
+                        log!(SoarLog::TtlSweepFailed(e.to_string()));
+                    }
                 }
             }
         });
@@ -182,8 +190,7 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
         audit_tx,
         geoip,
         fusion_metrics,
-        ml_detection_rx,
-        ml_flow_observation_rx,
+        ml_alert,
         ml_inference,
         model_runtime_loader,
         model_artifact_resolver,
@@ -198,8 +205,7 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
             runtime.foundation.channels.audit_tx.clone(),
             runtime.response.geoip.clone(),
             runtime.detection.inference_runtime.fusion_metrics.clone(),
-            runtime.detection.inference_runtime.ml_alert.subscribe_to_alerts(),
-            runtime.detection.inference_runtime.ml_alert.subscribe_to_alerts(),
+            runtime.detection.inference_runtime.ml_alert.clone(),
             runtime.detection.inference_runtime.ml_inference.clone(),
             runtime.detection.inference_runtime.model_runtime_loader.clone(),
             runtime.detection.inference_runtime.model_artifact_resolver.clone(),
@@ -222,9 +228,16 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
         orchestrator.run().await;
     });
 
-    let correlation_engine = CorrelationEngine::new(&app_config, flow_observation_tx.subscribe(), detection_tx.clone());
-    system.lifecycle.spawn("correlation_engine", async move {
-        correlation_engine.run().await;
+    let correlation_config = app_config.clone();
+    let correlation_flow_tx = flow_observation_tx.clone();
+    let correlation_detection_tx = detection_tx.clone();
+    system.lifecycle.spawn_restartable("correlation_engine", move || {
+        CorrelationEngine::new(
+            &correlation_config,
+            correlation_flow_tx.subscribe(),
+            correlation_detection_tx.clone(),
+        )
+        .run()
     });
 
     if let Some(connection_rx) = system.runtime_mut()?.detection.connection_rx.take() {
@@ -236,14 +249,15 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
 
     let suricata_detection_tx = detection_tx.clone();
 
-    system.lifecycle.spawn(
-        "ml_flow_observation_bridge",
-        bridge_ml_to_flow_observation(ml_flow_observation_rx, flow_observation_tx),
-    );
-    system.lifecycle.spawn(
-        "ml_detection_bridge",
-        bridge_ml_to_detection(ml_detection_rx, detection_tx),
-    );
+    let flow_ml_alert = ml_alert.clone();
+    system
+        .lifecycle
+        .spawn_restartable("ml_flow_observation_bridge", move || {
+            bridge_ml_to_flow_observation(flow_ml_alert.subscribe_to_alerts(), flow_observation_tx.clone())
+        });
+    system.lifecycle.spawn_restartable("ml_detection_bridge", move || {
+        bridge_ml_to_detection(ml_alert.subscribe_to_alerts(), detection_tx.clone())
+    });
 
     let staging_root = PathBuf::from(MODELS_DIR).join(STAGING_SUBDIR);
     match staging_cleanup::clean_staging_orphans(&staging_root, Duration::from_secs(3600)) {
@@ -258,20 +272,23 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
     }
     log!(MLLog::ConfigLoaded(inference_features, attack_types,));
 
-    let model_watcher = ModelWatcher::new(
+    let model_watcher = Arc::new(ModelWatcher::new(
         ml_inference,
         app_config,
         model_runtime_loader,
         model_artifact_resolver,
         Arc::new(NotifyModelChangeSource::new(PathBuf::from(MODELS_DIR))),
         Arc::new(FsModelConfigLoader),
-    );
-    system.lifecycle.spawn("model_watcher", async move {
-        if let Err(e) = model_watcher.run().await {
-            log!(MLLog::InferenceFailed(
-                "ModelWatcher".to_string(),
-                format!("watcher failed to start: {e}"),
-            ));
+    ));
+    system.lifecycle.spawn_restartable("model_watcher", move || {
+        let model_watcher = Arc::clone(&model_watcher);
+        async move {
+            if let Err(e) = model_watcher.run().await {
+                log!(MLLog::InferenceFailed(
+                    "ModelWatcher".to_string(),
+                    format!("watcher failed to start: {e}"),
+                ));
+            }
         }
     });
 
@@ -281,8 +298,7 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
 pub async fn start_observability(system: &mut System) -> Result<(), Error> {
     let health;
     let database;
-    let audit_rx;
-    let drift_rx;
+    let audit_tx;
     let drift_detector;
     let drift_tx;
     let report_scheduler;
@@ -293,8 +309,7 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
         monitoring_interval_secs = runtime.foundation.app_config.load().health.monitoring_interval_secs;
         health = runtime.observability.health.clone();
         database = runtime.foundation.database.clone();
-        audit_rx = runtime.foundation.channels.audit_tx.subscribe();
-        drift_rx = runtime.foundation.channels.drift_tx.subscribe();
+        audit_tx = runtime.foundation.channels.audit_tx.clone();
         drift_detector = runtime.detection.drift_detector.clone();
         drift_tx = runtime.foundation.channels.drift_tx.clone();
         report_scheduler = runtime.reporting.report_scheduler.take();
@@ -307,28 +322,40 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
         .graceful("system_health", health_shutdown, health_handle);
 
     let audit_logger = Arc::new(AuditLogger::new(database.clone() as Arc<dyn AuditRepo>));
-    for (name, handle) in audit_logger.start(audit_rx, drift_rx) {
-        system.lifecycle.track(name, handle);
-    }
+    let audit_events_logger = audit_logger.clone();
+    system
+        .lifecycle
+        .spawn_restartable("audit_logger_audit_events", move || {
+            audit_events_logger.clone().run_audit_events(audit_tx.subscribe())
+        });
+    let drift_events_tx = drift_tx.clone();
+    system
+        .lifecycle
+        .spawn_restartable("audit_logger_drift_events", move || {
+            audit_logger.clone().run_drift_events(drift_events_tx.subscribe())
+        });
 
     let health_query: Arc<dyn HealthQuery> = health;
-    let stats_aggregator = StatsAggregator::new(
+    let stats_aggregator = Arc::new(StatsAggregator::new(
         database.clone() as Arc<dyn StatsRepo>,
         database as Arc<dyn ReportSnapshotRepo>,
         health_query,
         geoip,
-    );
-    system.lifecycle.spawn("stats_aggregator", async move {
-        log!(ReportingLog::StatsAggregatorStarted);
-        if let Err(e) = stats_aggregator.aggregate().await {
-            log!(ReportingLog::InitialStatsAggregationFailed(e.to_string()));
-        }
-        let mut interval = interval(Duration::from_secs(3600));
-        interval.tick().await;
-        loop {
-            interval.tick().await;
+    ));
+    system.lifecycle.spawn_restartable("stats_aggregator", move || {
+        let stats_aggregator = Arc::clone(&stats_aggregator);
+        async move {
+            log!(ReportingLog::StatsAggregatorStarted);
             if let Err(e) = stats_aggregator.aggregate().await {
-                log!(ReportingLog::StatsAggregationFailed(e.to_string()));
+                log!(ReportingLog::InitialStatsAggregationFailed(e.to_string()));
+            }
+            let mut interval = interval(Duration::from_secs(3600));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if let Err(e) = stats_aggregator.aggregate().await {
+                    log!(ReportingLog::StatsAggregationFailed(e.to_string()));
+                }
             }
         }
     });
@@ -338,18 +365,22 @@ pub async fn start_observability(system: &mut System) -> Result<(), Error> {
             runner.run().await;
         });
     }
-    system.lifecycle.spawn("drift_monitor", async move {
-        run_drift_monitor(drift_detector, drift_tx).await;
+    system.lifecycle.spawn_restartable("drift_monitor", move || {
+        run_drift_monitor(drift_detector.clone(), drift_tx.clone())
     });
 
     if let Some(report) = report_scheduler {
-        system.lifecycle.spawn("report_scheduler", async move {
-            log!(ReportingLog::WeeklyReportSchedulerStarted);
-            let mut interval = interval(Duration::from_secs(3600));
-            interval.tick().await;
-            loop {
+        let report = Arc::new(report);
+        system.lifecycle.spawn_restartable("report_scheduler", move || {
+            let report = Arc::clone(&report);
+            async move {
+                log!(ReportingLog::WeeklyReportSchedulerStarted);
+                let mut interval = interval(Duration::from_secs(3600));
                 interval.tick().await;
-                report.send_if_due().await;
+                loop {
+                    interval.tick().await;
+                    report.send_if_due().await;
+                }
             }
         });
     }
@@ -401,10 +432,11 @@ pub async fn start_http(system: &mut System) -> Result<mpsc::Receiver<ShutdownMo
 }
 
 pub fn start_external(system: &mut System, suricata_detection_tx: Sender<DetectionEvent>) {
-    let (suricata_manager, app_config) = match system.runtime() {
+    let (suricata_manager, app_config, task_health) = match system.runtime() {
         Ok(runtime) => (
             runtime.observability.suricata_manager.clone(),
             runtime.foundation.app_config.clone(),
+            runtime.observability.health.task_health(),
         ),
         Err(err) => {
             log!(SystemError::UnexpectedError(err));
@@ -419,6 +451,10 @@ pub fn start_external(system: &mut System, suricata_detection_tx: Sender<Detecti
             let mut tick = interval(notify_interval);
             loop {
                 tick.tick().await;
+                if let Some(task) = task_health.critical_failure() {
+                    log!(SystemLog::WatchdogWithheld(task));
+                    continue;
+                }
                 if let Err(err) = sd_notify::notify(&[NotifyState::Watchdog]) {
                     log!(SystemLog::SystemdNotifyFailed("Watchdog", err.to_string()));
                 }

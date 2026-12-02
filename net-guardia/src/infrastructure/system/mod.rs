@@ -141,6 +141,7 @@ impl System {
             ))
             .into());
         }
+        self.lifecycle = Lifecycle::new(self.runtime()?.observability.health.task_health());
         self.phase = SystemPhase::Running;
         log!(SystemLog::Initializing);
         runtime_start::start_data_plane(self).await?;
@@ -164,6 +165,7 @@ impl System {
 
     pub async fn terminate(&mut self) -> Result<(), Error> {
         log!(SystemLog::Terminating);
+        self.lifecycle.begin_shutdown();
         if let Some(runtime) = self.runtime.as_ref() {
             runtime.data_plane.ebpf_services.clone().terminate();
             runtime.detection.inference_runtime.terminate();
