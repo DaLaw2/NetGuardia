@@ -14,7 +14,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::common::error::system::SystemError;
 use crate::common::log::system::SystemLog;
-use crate::infrastructure::health::{TaskFailure, TaskHealth};
+use crate::infrastructure::health::{TaskExit, TaskFailure, TaskHealth};
 
 const CRITICAL_TASKS: [&str; 3] = ["detection_orchestrator", "soar_threat_consumer", "http_server"];
 
@@ -66,15 +66,23 @@ impl Default for Backoff {
 }
 
 enum Ended {
+    Completed,
     Returned,
     Panicked(String),
     Cancelled,
 }
 
 impl Ended {
-    fn from_join(result: Result<(), JoinError>) -> Self {
+    fn from_exit(exit: TaskExit) -> Self {
+        match exit {
+            TaskExit::Completed => Self::Completed,
+            TaskExit::Unexpected => Self::Returned,
+        }
+    }
+
+    fn from_join<T: Into<TaskExit>>(result: Result<T, JoinError>) -> Self {
         match result {
-            Ok(()) => Self::Returned,
+            Ok(output) => Self::from_exit(output.into()),
             Err(err) => match err.try_into_panic() {
                 Ok(payload) => Self::Panicked(panic_message(payload.as_ref())),
                 Err(_) => Self::Cancelled,
@@ -84,6 +92,7 @@ impl Ended {
 
     fn reason(&self) -> String {
         match self {
+            Self::Completed => "finished".to_string(),
             Self::Returned => "returned unexpectedly".to_string(),
             Self::Panicked(message) => format!("panicked: {message}"),
             Self::Cancelled => "cancelled".to_string(),
@@ -101,11 +110,11 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 
 fn inline<F>(future: F) -> BoxFuture<'static, Ended>
 where
-    F: Future<Output = ()> + Send + 'static,
+    F: Future<Output = TaskExit> + Send + 'static,
 {
     Box::pin(async move {
         match AssertUnwindSafe(future).catch_unwind().await {
-            Ok(()) => Ended::Returned,
+            Ok(exit) => Ended::from_exit(exit),
             Err(payload) => Ended::Panicked(panic_message(payload.as_ref())),
         }
     })
@@ -135,6 +144,12 @@ impl Supervisor {
                         ended.reason()
                     )));
                 }
+                return;
+            }
+
+            if let Ended::Completed = ended {
+                self.task_health.clear(name);
+                log!(SystemLog::TaskCompleted(name));
                 return;
             }
 
@@ -197,7 +212,10 @@ impl Lifecycle {
         }
     }
 
-    pub fn graceful(&mut self, name: &'static str, tx: oneshot::Sender<()>, handle: JoinHandle<()>) {
+    pub fn graceful<T>(&mut self, name: &'static str, tx: oneshot::Sender<()>, handle: JoinHandle<T>)
+    where
+        T: Into<TaskExit> + Send + 'static,
+    {
         let task = self.supervise_handle(name, handle);
         self.graceful_tasks.push(NamedGracefulTask { name, tx, task });
     }
@@ -206,7 +224,7 @@ impl Lifecycle {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.supervise(name, inline(future), None);
+        self.supervise(name, inline(future.map(TaskExit::from)), None);
     }
 
     pub fn spawn_restartable<M, F>(&mut self, name: &'static str, mut make: M)
@@ -214,11 +232,22 @@ impl Lifecycle {
         M: FnMut() -> F + Send + 'static,
         F: Future<Output = ()> + Send + 'static,
     {
+        self.spawn_restartable_finite(name, move || make().map(TaskExit::from));
+    }
+
+    pub fn spawn_restartable_finite<M, F>(&mut self, name: &'static str, mut make: M)
+    where
+        M: FnMut() -> F + Send + 'static,
+        F: Future<Output = TaskExit> + Send + 'static,
+    {
         let first = inline(make());
         self.supervise(name, first, Some(Box::new(move || inline(make()))));
     }
 
-    pub fn track(&mut self, name: &'static str, handle: JoinHandle<()>) {
+    pub fn track<T>(&mut self, name: &'static str, handle: JoinHandle<T>)
+    where
+        T: Into<TaskExit> + Send + 'static,
+    {
         let task = self.supervise_handle(name, handle);
         self.tasks.push(task);
     }
@@ -233,7 +262,10 @@ impl Lifecycle {
         self.tasks.push(NamedTask { name, handle, abort });
     }
 
-    fn supervise_handle(&self, name: &'static str, handle: JoinHandle<()>) -> NamedTask {
+    fn supervise_handle<T>(&self, name: &'static str, handle: JoinHandle<T>) -> NamedTask
+    where
+        T: Into<TaskExit> + Send + 'static,
+    {
         let abort = handle.abort_handle();
         let attempt: BoxFuture<'static, Ended> = Box::pin(async move { Ended::from_join(handle.await) });
         let handle = tokio::spawn(self.supervisor.clone().run(name, attempt, None));
@@ -358,6 +390,20 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert!(issues[0].contains("beaconing_detector"));
         assert!(issues[0].contains("failed"));
+        assert_eq!(task_health.critical_failure(), None);
+        lifecycle.terminate().await;
+    }
+
+    #[tokio::test]
+    async fn task_finishing_by_design_is_not_reported() {
+        let (mut lifecycle, task_health) = lifecycle();
+        lifecycle.spawn_restartable_finite("model_watcher", || async { TaskExit::Completed });
+        let (tx, rx) = oneshot::channel::<()>();
+        lifecycle.graceful("suricata_manager", tx, tokio::spawn(async { TaskExit::Completed }));
+        drop(rx);
+        settle().await;
+
+        assert!(task_health.issues().is_empty());
         assert_eq!(task_health.critical_failure(), None);
         lifecycle.terminate().await;
     }

@@ -37,6 +37,17 @@ pub struct TaskHealth {
     failures: DashMap<&'static str, TaskFailure>,
 }
 
+pub enum TaskExit {
+    Completed,
+    Unexpected,
+}
+
+impl From<()> for TaskExit {
+    fn from(_: ()) -> Self {
+        Self::Unexpected
+    }
+}
+
 pub struct TaskFailure {
     pub reason: String,
     pub restarting: bool,

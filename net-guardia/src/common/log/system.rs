@@ -72,6 +72,9 @@ loggable! {
         #[error("Background task '{task}' failed and will not be restarted: {reason}")]
         TaskFailed { task: String, reason: String } => tracing::Level::ERROR,
 
+        #[error("Background task '{task}' finished")]
+        TaskCompleted { task: String } => tracing::Level::INFO,
+
         #[error("Background task '{task}' recovered after restart")]
         TaskRecovered { task: String } => tracing::Level::INFO,
 

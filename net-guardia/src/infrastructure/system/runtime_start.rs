@@ -22,7 +22,7 @@ use crate::core::detection::beaconing::BeaconingDetector;
 use crate::core::detection::orchestrator::DetectionOrchestrator;
 use crate::core::detection::orchestrator::{bridge_ml_to_detection, bridge_ml_to_flow_observation};
 use crate::core::inference::drift_detector::run_drift_monitor;
-use crate::core::inference::model_watcher::ModelWatcher;
+use crate::core::inference::model_watcher::{ModelWatcher, ModelWatcherExit};
 use crate::core::reporting::stats_aggregator::StatsAggregator;
 use crate::domain::common::event::DetectionEvent;
 use crate::domain::detection::flow_observation::FlowObservation;
@@ -30,6 +30,7 @@ use crate::domain::detection::log::MLLog;
 use crate::domain::detection::model_files::{MODELS_DIR, STAGING_SUBDIR};
 use crate::domain::response::log::SoarLog;
 use crate::infrastructure::audit_logger::AuditLogger;
+use crate::infrastructure::health::TaskExit;
 use crate::infrastructure::http_server::{self, HttpServerParams};
 use crate::infrastructure::staging_cleanup;
 use crate::infrastructure::startup;
@@ -280,14 +281,19 @@ pub fn start_detection_graph(system: &mut System) -> Result<Sender<DetectionEven
         Arc::new(NotifyModelChangeSource::new(PathBuf::from(MODELS_DIR))),
         Arc::new(FsModelConfigLoader),
     ));
-    system.lifecycle.spawn_restartable("model_watcher", move || {
+    system.lifecycle.spawn_restartable_finite("model_watcher", move || {
         let model_watcher = Arc::clone(&model_watcher);
         async move {
-            if let Err(e) = model_watcher.run().await {
-                log!(MLLog::InferenceFailed(
-                    "ModelWatcher".to_string(),
-                    format!("watcher failed to start: {e}"),
-                ));
+            match model_watcher.run().await {
+                Ok(ModelWatcherExit::ModelsDirMissing) => TaskExit::Completed,
+                Ok(ModelWatcherExit::ChangeSourceClosed) => TaskExit::Unexpected,
+                Err(e) => {
+                    log!(MLLog::InferenceFailed(
+                        "ModelWatcher".to_string(),
+                        format!("watcher failed to start: {e}"),
+                    ));
+                    TaskExit::Unexpected
+                }
             }
         }
     });

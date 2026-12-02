@@ -33,6 +33,11 @@ pub enum ModelReloadOutcome {
     },
 }
 
+pub enum ModelWatcherExit {
+    ModelsDirMissing,
+    ChangeSourceClosed,
+}
+
 pub struct ModelWatcher {
     inference: Arc<Inference>,
     config: Arc<ArcSwap<AppConfig>>,
@@ -61,13 +66,13 @@ impl ModelWatcher {
         }
     }
 
-    pub async fn run(&self) -> Result<(), MLError> {
+    pub async fn run(&self) -> Result<ModelWatcherExit, MLError> {
         if !self.change_source.model_dir_available() {
             log!(MLLog::InferenceFailed(
                 "ModelWatcher".to_string(),
                 "models/ directory does not exist".to_string(),
             ));
-            return Ok(());
+            return Ok(ModelWatcherExit::ModelsDirMissing);
         }
 
         let (tx, mut rx) = mpsc::channel::<()>(16);
@@ -104,7 +109,7 @@ impl ModelWatcher {
             }
         }
 
-        Ok(())
+        Ok(ModelWatcherExit::ChangeSourceClosed)
     }
 }
 
