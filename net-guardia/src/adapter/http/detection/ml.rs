@@ -436,7 +436,6 @@ mod tests {
         fn run_stage_batch(
             &self,
             _rows: &[Vec<f32>],
-            _batch_size: usize,
             _n_features: usize,
             _stage_kind: StageKind,
             _output_heads: &[OutputHeadSpec],
@@ -453,7 +452,6 @@ mod tests {
             _model_path: &Path,
             _model_name: &str,
             _features: usize,
-            _batch_size: usize,
         ) -> Result<Arc<dyn ModelRuntime>, MLError> {
             Ok(Arc::new(FakeRuntime))
         }

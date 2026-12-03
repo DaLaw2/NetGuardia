@@ -57,8 +57,8 @@ loggable! {
         #[error("Flow Trace recording stopped: {reason}")]
         FlowTraceStopped { reason: String } => tracing::Level::WARN,
 
-        #[error("Loading ONNX model '{name}' (features={features}, batch_size={batch_size})...")]
-        ModelLoading { name: String, features: usize, batch_size: usize } => tracing::Level::INFO,
+        #[error("Loading ONNX model '{name}' (features={features})...")]
+        ModelLoading { name: String, features: usize } => tracing::Level::INFO,
 
         #[error("Model '{name}' loaded and optimized in {elapsed_ms}ms")]
         ModelLoadComplete { name: String, elapsed_ms: u64 } => tracing::Level::INFO,

@@ -4,8 +4,6 @@ use dashmap::DashMap;
 
 use crate::domain::detection::ml_detection::FlowKey;
 
-const MAX_DETECTIONS_PER_FLOW: usize = 256;
-
 #[derive(Default)]
 struct FlowDetections {
     hits: Vec<Instant>,
@@ -28,27 +26,25 @@ impl AttackAggregator {
     }
 
     pub fn should_alert(&self, flow_key: &FlowKey, required_confirmations: usize) -> bool {
-        let now = Instant::now();
-
-        if self.detections.len() >= self.max_flow_keys && self.detections.get(flow_key).is_none() {
-            self.cleanup_at(now);
-            if self.detections.len() >= self.max_flow_keys {
-                return false;
-            }
+        if required_confirmations <= 1 {
+            return true;
+        }
+        if self.detections.len() >= self.max_flow_keys && !self.detections.contains_key(flow_key) {
+            return false;
         }
 
+        let now = Instant::now();
         let mut flow = self.detections.entry(*flow_key).or_default();
         flow.hits
             .retain(|time| now.duration_since(*time) < self.window_duration);
         flow.hits.push(now);
         flow.required = required_confirmations;
-        let history_limit = MAX_DETECTIONS_PER_FLOW.max(required_confirmations);
-        if flow.hits.len() > history_limit {
-            let excess = flow.hits.len() - history_limit;
-            flow.hits.drain(0..excess);
+        if flow.hits.len() < required_confirmations {
+            return false;
         }
-
-        flow.hits.len() >= required_confirmations
+        drop(flow);
+        self.detections.remove(flow_key);
+        true
     }
 
     pub fn is_pending_confirmation(&self, flow_key: &FlowKey) -> bool {
@@ -145,42 +141,16 @@ mod tests {
     }
 
     #[test]
-    fn detections_per_flow_are_bounded() {
-        let agg = aggregator();
-        let key = test_key();
-
-        for _ in 0..(MAX_DETECTIONS_PER_FLOW + 10) {
-            agg.should_alert(&key, 1);
-        }
-
-        assert_eq!(
-            agg.detections.get(&key).expect("flow entries").hits.len(),
-            MAX_DETECTIONS_PER_FLOW
-        );
-    }
-
-    #[test]
-    fn high_confirmation_requirement_sets_history_floor() {
-        let agg = aggregator();
-        let key = test_key();
-        let required = MAX_DETECTIONS_PER_FLOW + 10;
-
-        for _ in 0..required - 1 {
-            assert!(!agg.should_alert(&key, required));
-        }
-
-        assert!(agg.should_alert(&key, required));
-        assert_eq!(agg.detections.get(&key).expect("flow entries").hits.len(), required);
-    }
-
-    #[test]
-    fn new_flow_keys_are_bounded() {
+    fn full_table_rejects_new_pending_keys_but_not_single_confirmation_alerts() {
         let agg = AttackAggregator::new(60, 1);
         let mut second_key = test_key();
         second_key.dst_port = 81;
 
-        assert!(agg.should_alert(&test_key(), 1));
-        assert!(!agg.should_alert(&second_key, 1));
-        assert_eq!(agg.detections.len(), 1);
+        assert!(!agg.should_alert(&test_key(), 2));
+        assert!(!agg.should_alert(&second_key, 2));
+        assert!(!agg.should_alert(&second_key, 2));
+        assert!(agg.should_alert(&second_key, 1));
+        assert!(agg.should_alert(&test_key(), 2));
+        assert_eq!(agg.detections.len(), 0);
     }
 }

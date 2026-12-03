@@ -134,13 +134,11 @@ impl Inference {
             while chunk_start < n {
                 let chunk_end = (chunk_start + stage.batch_size).min(n);
                 let chunk = &rows[chunk_start..chunk_end];
-                let tensors = match stage.model.run_stage_batch(
-                    chunk,
-                    stage.batch_size,
-                    stage.n_features,
-                    stage.kind.clone(),
-                    &stage.output_heads,
-                ) {
+                let result =
+                    stage
+                        .model
+                        .run_stage_batch(chunk, stage.n_features, stage.kind.clone(), &stage.output_heads);
+                let tensors = match result {
                     Ok(tensors) => tensors,
                     Err(err) => {
                         log!(MLLog::InferenceFailed(stage.id.clone(), err.to_string()));
