@@ -12,8 +12,8 @@ loggable! {
         #[error("AF_XDP socket on {ifname} queue {queue_id} bound in {mode} mode")]
         XskBindMode { ifname: String, queue_id: u32, mode: String } => tracing::Level::INFO,
 
-        #[error("AF_XDP socket on {ifname} queue {queue_id} cannot bind in zero-copy mode ({error}); falling back to copy mode")]
-        XskZeroCopyUnavailable { ifname: String, queue_id: u32, error: String } => tracing::Level::INFO,
+        #[error("AF_XDP queue group {group} cannot bind in zero-copy mode ({error}); falling back to copy mode")]
+        XskZeroCopyUnavailable { group: usize, error: String } => tracing::Level::INFO,
 
         #[error("AF_XDP socket on {ifname} queue {queue_id} is down ({reason}); its traffic passes through the kernel, retrying in {retry_secs}s")]
         XskQueueRestarting { ifname: String, queue_id: u32, reason: String, retry_secs: u64 } => tracing::Level::WARN,
@@ -27,23 +27,11 @@ loggable! {
         #[error("XSK thread shutting down")]
         XSKShutdown => tracing::Level::INFO,
 
-        #[error("Frame pool exhausted! Pending TX: {send_len} packets")]
-        FramePoolExhausted { send_len: usize } => tracing::Level::DEBUG,
-
-        #[error("No frames available for TX")]
-        NoFramesAvailable => tracing::Level::DEBUG,
+        #[error("Lost {count} completed AF_XDP frames with no way back to their fill ring")]
+        FramesLost { count: usize } => tracing::Level::WARN,
 
         #[error("TX wakeup failed: {error}")]
         TXWakeupFailed { error: String } => tracing::Level::WARN,
-
-        #[error("Completion queue processing error: {error}")]
-        CompQueueError { error: String } => tracing::Level::ERROR,
-
-        #[error("RX queue processing error: {error}")]
-        RXQueueError { error: String } => tracing::Level::ERROR,
-
-        #[error("TX queue processing error: {error}")]
-        TXQueueError { error: String } => tracing::Level::ERROR,
 
         #[error("Failed to spawn thread '{thread_name}': {error}")]
         ThreadSpawnFailed { thread_name: String, error: String } => tracing::Level::ERROR,
@@ -60,17 +48,8 @@ loggable! {
         #[error("Suricata mirror stopped after dropping {dropped} frames")]
         MirrorStopped { dropped: u64 } => tracing::Level::INFO,
 
-        #[error("Forward channel full, dropping packet")]
-        ForwardChannelFull => tracing::Level::DEBUG,
-
-        #[error("Forward channel disconnected")]
-        ForwardChannelDisconnected => tracing::Level::ERROR,
-
         #[error("Drop event broadcast failed: {error}")]
         DropBroadcastFailed { error: String } => tracing::Level::WARN,
-
-        #[error("Fill queue incomplete: produced {produced}, expected {expected}")]
-        FillQueueIncomplete { produced: usize, expected: usize } => tracing::Level::WARN,
 
         #[error("XDP attached to {interface} in native DRV_MODE")]
         XdpAttachedNative { interface: String } => tracing::Level::INFO,

@@ -35,7 +35,7 @@ traceable! {
         #[error("Failed to set umem")]
         UmemSetFailed => tracing::Level::ERROR,
 
-        #[error("Failed to set AF_XDP socket")]
+        #[error("Failed to set AF_XDP socket: {err}")]
         SocketSetFailed => tracing::Level::ERROR,
 
         #[error("Failed to configure AF_XDP")]
@@ -77,10 +77,6 @@ traceable! {
         #[no_source]
         #[error("Fill queue initialization failed")]
         FillQueueInitFailed => tracing::Level::ERROR,
-
-        #[no_source]
-        #[error("Fill queue initialization incomplete: produced {produced}, expected {expected}")]
-        FillQueueInitIncomplete { produced: usize, expected: usize } => tracing::Level::ERROR,
 
         #[no_source]
         #[error("AF_XDP queue unavailable for {direction} queue {queue_id}")]
