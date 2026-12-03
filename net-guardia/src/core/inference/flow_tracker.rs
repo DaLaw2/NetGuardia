@@ -22,6 +22,7 @@ struct TrackedFlow {
     inferred_packets: usize,
     next_trigger: usize,
     queued_at_us: Option<u64>,
+    retiring: bool,
 }
 
 type FlowEntry = Arc<Mutex<TrackedFlow>>;
@@ -36,6 +37,8 @@ pub struct FlowTracker {
     limits: FlowLimits,
     trigger: InferenceTrigger,
     queue: Arc<InferenceQueue>,
+    vanished: AtomicU64,
+    retired_uninferred: AtomicU64,
     connection_tx: Option<mpsc::Sender<FlowKey>>,
     dropped_connections: AtomicU64,
     byte_counters: [AtomicU64; 4],
@@ -55,10 +58,20 @@ impl FlowTracker {
             limits,
             trigger,
             queue,
+            vanished: AtomicU64::new(0),
+            retired_uninferred: AtomicU64::new(0),
             connection_tx,
             dropped_connections: AtomicU64::new(0),
             byte_counters: [const { AtomicU64::new(0) }; 4],
         }
+    }
+
+    pub fn take_vanished(&self) -> u64 {
+        self.vanished.swap(0, Ordering::Relaxed)
+    }
+
+    pub fn take_retired_uninferred(&self) -> u64 {
+        self.retired_uninferred.swap(0, Ordering::Relaxed)
     }
 
     pub fn take_dropped_connections(&self) -> u64 {
@@ -121,6 +134,7 @@ impl FlowTracker {
                 inferred_packets: 0,
                 next_trigger: self.trigger.first_threshold(&key_for_init),
                 queued_at_us: None,
+                retiring: false,
             }))
         });
         self.record_packet(&entry, &packet);
@@ -145,12 +159,17 @@ impl FlowTracker {
     }
 
     fn signal_if_due(&self, tracked: &mut TrackedFlow, now_us: u64) {
-        if tracked.queued_at_us.is_none()
-            && tracked.packets >= tracked.next_trigger
-            && self.queue.push(tracked.data.flow_key, tracked.inferred_packets == 0)
-        {
+        if tracked.queued_at_us.is_none() && tracked.packets >= tracked.next_trigger {
+            self.enqueue(tracked, now_us);
+        }
+    }
+
+    fn enqueue(&self, tracked: &mut TrackedFlow, now_us: u64) -> bool {
+        let pushed = self.queue.push(tracked.data.flow_key, tracked.inferred_packets == 0);
+        if pushed {
             tracked.queued_at_us = Some(now_us);
         }
+        pushed
     }
 
     pub fn byte_totals(&self) -> FlowByteTotals {
@@ -189,7 +208,10 @@ impl FlowTracker {
     pub fn claim(&self, keys: &[FlowKey]) -> Vec<ClaimedFlow> {
         keys.iter()
             .filter_map(|key| {
-                let entry = self.active.get(key)?;
+                let Some(entry) = self.active.get(key) else {
+                    self.vanished.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                };
                 let mut tracked = entry.lock();
                 let queued_at_us = tracked.queued_at_us.take();
                 let first_queued_at_us = queued_at_us.filter(|_| tracked.inferred_packets == 0);
@@ -225,17 +247,18 @@ impl FlowTracker {
     pub fn cleanup_stale_flows(&self, now_us: u64) -> usize {
         let mut keys_to_remove = Vec::new();
         for (key, entry) in self.active.iter() {
-            let flow = entry.lock();
-            let idle = now_us.saturating_sub(flow.data.last_time_us);
-            let is_terminated = flow.data.fin_count > 0 || flow.data.rst_count > 0;
-            let stale = if is_terminated {
-                idle >= self.limits.terminated_timeout_us
-            } else {
-                idle >= self.limits.idle_timeout_us
-            };
-            if stale {
-                keys_to_remove.push(*key);
+            let mut flow = entry.lock();
+            if !self.is_stale(&flow.data, now_us) {
+                flow.retiring = false;
+                continue;
             }
+            if self.retire_later(&mut flow, now_us) {
+                continue;
+            }
+            if flow.inferred_packets == 0 && flow.packets >= self.trigger.first_threshold(&flow.data.flow_key) {
+                self.retired_uninferred.fetch_add(1, Ordering::Relaxed);
+            }
+            keys_to_remove.push(*key);
         }
         let mut removed = 0;
         for key in keys_to_remove {
@@ -243,6 +266,25 @@ impl FlowTracker {
             removed += 1;
         }
         removed
+    }
+
+    fn is_stale(&self, flow: &FlowData, now_us: u64) -> bool {
+        let idle = now_us.saturating_sub(flow.last_time_us);
+        if flow.fin_count > 0 || flow.rst_count > 0 {
+            idle >= self.limits.terminated_timeout_us
+        } else {
+            idle >= self.limits.idle_timeout_us
+        }
+    }
+
+    fn retire_later(&self, flow: &mut TrackedFlow, now_us: u64) -> bool {
+        if flow.retiring {
+            return false;
+        }
+        let has_new_packets =
+            flow.packets > flow.inferred_packets && flow.packets >= self.trigger.first_threshold(&flow.data.flow_key);
+        flow.retiring = flow.queued_at_us.is_some() || (has_new_packets && self.enqueue(flow, now_us));
+        flow.retiring
     }
 }
 
@@ -374,6 +416,56 @@ mod tests {
         let batch = tracker.queue.next_batch(16);
 
         assert_eq!(batch.iter().map(|key| key.src_port).collect::<Vec<_>>(), vec![1, 12345]);
+    }
+
+    const LONG_AFTER_US: u64 = 1_000_000_000;
+
+    #[test]
+    fn stale_flow_with_new_packets_is_inferred_before_removal() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 6);
+        tracker.claim(&tracker.queue.next_batch(16));
+        send(&tracker, 2);
+
+        assert_eq!(tracker.cleanup_stale_flows(LONG_AFTER_US), 0);
+        let claimed = tracker.claim(&tracker.queue.next_batch(16));
+        assert_eq!(claimed[0].snapshot.packet_count, 8);
+        assert_eq!(tracker.cleanup_stale_flows(LONG_AFTER_US), 1);
+    }
+
+    #[test]
+    fn stale_flow_without_new_packets_is_removed_at_once() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 6);
+        tracker.claim(&tracker.queue.next_batch(16));
+
+        assert_eq!(tracker.cleanup_stale_flows(LONG_AFTER_US), 1);
+        assert_eq!(tracker.take_retired_uninferred(), 0);
+    }
+
+    #[test]
+    fn eligible_flow_retired_without_inference_is_counted() {
+        let tracker = tracker_with_queue(1);
+        for _ in 0..5 {
+            tracker.process_packet(other_flow_packet(1), false);
+        }
+        send(&tracker, 5);
+
+        tracker.cleanup_stale_flows(LONG_AFTER_US);
+
+        assert_eq!(tracker.take_retired_uninferred(), 1);
+    }
+
+    #[test]
+    fn flow_past_the_per_direction_packet_cap_is_inferred_at_retire() {
+        let tracker = tracker_with_queue(16);
+        for i in 0..1500 {
+            tracker.process_packet(make_packet(1_000_000 + i, TCP_ACK), false);
+            tracker.claim(&tracker.queue.next_batch(16));
+        }
+
+        assert_eq!(tracker.cleanup_stale_flows(LONG_AFTER_US), 0);
+        assert_eq!(tracker.queue.next_batch(16).len(), 1);
     }
 
     #[test]

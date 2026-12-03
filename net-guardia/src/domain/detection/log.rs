@@ -39,8 +39,11 @@ loggable! {
         #[error("Flow stats: total={total_flows}, first_inferred={first}, reinferred={followup}, first_latency_avg_ms={latency_avg_ms:.1}, first_latency_max_ms={latency_max_ms:.1}")]
         FlowStats { total_flows: usize, first: u64, followup: u64, latency_avg_ms: f64, latency_max_ms: f64 } => tracing::Level::DEBUG,
 
-        #[error("Inference queue full: {count} trigger attempts deferred")]
-        InferenceQueueFull { count: u64 } => tracing::Level::WARN,
+        #[error("Inference backpressure: {queue_full} queue-full trigger attempts, {retired_uninferred} eligible flows retired uninferred, {vanished} queued flows gone before inference")]
+        InferenceBackpressure { queue_full: u64, retired_uninferred: u64, vanished: u64 } => tracing::Level::WARN,
+
+        #[error("Dropped inferred rows: {traffic_log} traffic log, {drift} drift (channel full or closed)")]
+        InferredRowsDropped { traffic_log: u64, drift: u64 } => tracing::Level::WARN,
 
         #[error("Dropped {count} new-connection events for beaconing: channel full")]
         ConnectionFeedDropped { count: u64 } => tracing::Level::WARN,
@@ -56,12 +59,6 @@ loggable! {
 
         #[error("Traffic logging mode enabled — writing packets to: {path}")]
         TrafficLoggingEnabled { path: String } => tracing::Level::INFO,
-
-        #[error("Traffic logger channel disconnected")]
-        TrafficLogChannelDisconnected => tracing::Level::WARN,
-
-        #[error("Traffic logger dropped a row (channel full — writer thread falling behind)")]
-        TrafficLogChannelBackpressure => tracing::Level::WARN,
 
         #[error("Flow Trace recording stopped: {reason}")]
         FlowTraceStopped { reason: String } => tracing::Level::WARN,
@@ -107,9 +104,6 @@ loggable! {
 
         #[error("ML drift cleared: feature means are back within 3σ of the training baseline")]
         DriftCleared => tracing::Level::INFO,
-
-        #[error("ML drift update dropped: {reason}")]
-        DriftUpdateDropped { reason: String } => tracing::Level::WARN,
 
         #[error("ML drift check failed: {reason}")]
         DriftCheckFailed { reason: String } => tracing::Level::WARN,

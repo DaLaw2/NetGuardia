@@ -45,6 +45,8 @@ struct EngineCounters {
     first_latency_sum_us: AtomicU64,
     first_latency_max_us: AtomicU64,
     alerts_by_class: DashMap<String, u64>,
+    traffic_log_dropped: AtomicU64,
+    drift_dropped: AtomicU64,
 }
 
 pub struct Engine {
@@ -210,8 +212,15 @@ impl Engine {
             log!(MLLog::ConnectionFeedDropped(dropped_connections));
         }
         let queue_full = self.queue.take_full();
-        if queue_full > 0 {
-            log!(MLLog::InferenceQueueFull(queue_full));
+        let retired_uninferred = self.tracker.take_retired_uninferred();
+        let vanished = self.tracker.take_vanished();
+        if queue_full + retired_uninferred + vanished > 0 {
+            log!(MLLog::InferenceBackpressure(queue_full, retired_uninferred, vanished));
+        }
+        let traffic_log_dropped = self.counters.traffic_log_dropped.swap(0, Ordering::Relaxed);
+        let drift_dropped = self.counters.drift_dropped.swap(0, Ordering::Relaxed);
+        if traffic_log_dropped + drift_dropped > 0 {
+            log!(MLLog::InferredRowsDropped(traffic_log_dropped, drift_dropped));
         }
 
         let first = self.counters.first.swap(0, Ordering::Relaxed);
@@ -231,7 +240,9 @@ impl Engine {
         let feature_names = FlowFeatures::all_feature_names_owned();
         for flow in flows {
             let features = FlowFeatures::extract_from_stats(&flow.feature_stats, feature_names);
-            sink.log_row(features.to_csv_line());
+            if !sink.log_row(features.to_csv_line()) {
+                self.counters.traffic_log_dropped.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -241,7 +252,9 @@ impl Engine {
         };
         for flow in flows {
             let features = FlowFeatures::extract_from_stats(&flow.feature_stats, &config.ae_feature_names);
-            self.drift_detector.update(features.features, config.clone());
+            if !self.drift_detector.update(features.features, config.clone()) {
+                self.counters.drift_dropped.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 

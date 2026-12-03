@@ -81,14 +81,8 @@ impl DriftDetectorRunner {
 }
 
 impl DriftDetectorHandle {
-    pub fn update(&self, features: Vec<f64>, config: Arc<MLInferenceConfig>) {
-        if let Err(err) = self.tx.try_send(DriftCmd::Update { features, config }) {
-            let reason = match err {
-                TrySendError::Full(_) => "channel full",
-                TrySendError::Closed(_) => "channel closed",
-            };
-            log!(MLLog::DriftUpdateDropped(reason));
-        }
+    pub fn update(&self, features: Vec<f64>, config: Arc<MLInferenceConfig>) -> bool {
+        self.tx.try_send(DriftCmd::Update { features, config }).is_ok()
     }
 
     pub async fn check_drift(&self) -> Option<Option<DriftReport>> {
