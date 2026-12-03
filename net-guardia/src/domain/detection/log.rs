@@ -24,14 +24,23 @@ loggable! {
         #[error("Inference task join failed: {error}")]
         InferenceTaskJoinFailed { error: String } => tracing::Level::ERROR,
 
+        #[error("Failed to start inference worker: {error}")]
+        InferenceWorkerSpawnFailed { error: String } => tracing::Level::ERROR,
+
         #[error("{model} inference failed: {error}")]
         InferenceFailed { model: String, error: String } => tracing::Level::ERROR,
 
         #[error("Threat detected [{direction}]: {flow} -> {attack_type} (confidence: {confidence:.2}, ae_score: {ae_score:.4})")]
-        ThreatDetected { direction: String, flow: String, attack_type: String, confidence: f32, ae_score: f32 } => tracing::Level::WARN,
+        ThreatDetected { direction: String, flow: String, attack_type: String, confidence: f32, ae_score: f32 } => tracing::Level::DEBUG,
 
-        #[error("Flow stats: total={total_flows}, qualified={flows_len}, min_packets={min_packets}")]
-        FlowStats { total_flows: usize, flows_len: usize, min_packets: usize } => tracing::Level::TRACE,
+        #[error("ML alerts in the last interval: {alerts} ({classes})")]
+        ThreatSummary { alerts: u64, classes: String } => tracing::Level::WARN,
+
+        #[error("Flow stats: total={total_flows}, first_inferred={first}, reinferred={followup}, first_latency_avg_ms={latency_avg_ms:.1}, first_latency_max_ms={latency_max_ms:.1}")]
+        FlowStats { total_flows: usize, first: u64, followup: u64, latency_avg_ms: f64, latency_max_ms: f64 } => tracing::Level::DEBUG,
+
+        #[error("Inference queue full: {count} trigger attempts deferred")]
+        InferenceQueueFull { count: u64 } => tracing::Level::WARN,
 
         #[error("Dropped {count} new-connection events for beaconing: channel full")]
         ConnectionFeedDropped { count: u64 } => tracing::Level::WARN,

@@ -6,48 +6,55 @@ use net_guardia_abi::define::tcp_flags::*;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
+use crate::core::inference::inference_queue::InferenceQueue;
 use crate::domain::data_plane::direction::Direction;
 use crate::domain::data_plane::flow_stats::FlowByteTotals;
 use crate::domain::data_plane::ip_version::IpVersion;
 use crate::domain::data_plane::user_packet::UserPacket;
 use crate::domain::detection::flow_tracker::{FlowData, FlowLimits, FlowSnapshot};
+use crate::domain::detection::inference_trigger::InferenceTrigger;
 use crate::domain::detection::ml_detection::FlowKey;
 use crate::interface::data_plane::packet_sink::PacketSink;
 
 struct TrackedFlow {
     data: FlowData,
-    last_inferred_us: u64,
+    packets: usize,
+    inferred_packets: usize,
+    next_trigger: usize,
+    queued_at_us: Option<u64>,
 }
 
 type FlowEntry = Arc<Mutex<TrackedFlow>>;
 
-#[derive(Debug, Clone, Copy)]
-pub struct ClaimCandidate {
-    pub key: FlowKey,
-    last_inferred_us: u64,
-    start_time_us: u64,
-}
-
-impl ClaimCandidate {
-    pub fn priority(&self) -> (u64, u64) {
-        (self.last_inferred_us, self.start_time_us)
-    }
+pub struct ClaimedFlow {
+    pub snapshot: FlowSnapshot,
+    pub first_queued_at_us: Option<u64>,
 }
 
 pub struct FlowTracker {
     active: Cache<FlowKey, FlowEntry>,
     limits: FlowLimits,
+    trigger: InferenceTrigger,
+    queue: Arc<InferenceQueue>,
     connection_tx: Option<mpsc::Sender<FlowKey>>,
     dropped_connections: AtomicU64,
     byte_counters: [AtomicU64; 4],
 }
 
 impl FlowTracker {
-    pub fn new(max_flows: usize, limits: FlowLimits, connection_tx: Option<mpsc::Sender<FlowKey>>) -> Self {
+    pub fn new(
+        max_flows: usize,
+        limits: FlowLimits,
+        trigger: InferenceTrigger,
+        queue: Arc<InferenceQueue>,
+        connection_tx: Option<mpsc::Sender<FlowKey>>,
+    ) -> Self {
         let cap = max_flows.max(1) as u64;
         Self {
             active: Cache::builder().max_capacity(cap).build(),
             limits,
+            trigger,
+            queue,
             connection_tx,
             dropped_connections: AtomicU64::new(0),
             byte_counters: [const { AtomicU64::new(0) }; 4],
@@ -110,7 +117,10 @@ impl FlowTracker {
             created = true;
             Arc::new(Mutex::new(TrackedFlow {
                 data: FlowData::new(key_for_init, &packet, initiator_direction),
-                last_inferred_us: 0,
+                packets: 0,
+                inferred_packets: 0,
+                next_trigger: self.trigger.first_threshold(&key_for_init),
+                queued_at_us: None,
             }))
         });
         self.record_packet(&entry, &packet);
@@ -126,10 +136,21 @@ impl FlowTracker {
         let (direction, ip_version) = {
             let mut tracked = entry.lock();
             tracked.data.add_packet(packet, &self.limits);
+            tracked.packets += 1;
+            self.signal_if_due(&mut tracked, packet.timestamp_us);
             (tracked.data.direction, tracked.data.flow_key.ip_version)
         };
         self.byte_counters[byte_counter_index(direction, ip_version)]
             .fetch_add(u64::from(packet.packet_length), Ordering::Relaxed);
+    }
+
+    fn signal_if_due(&self, tracked: &mut TrackedFlow, now_us: u64) {
+        if tracked.queued_at_us.is_none()
+            && tracked.packets >= tracked.next_trigger
+            && self.queue.push(tracked.data.flow_key, tracked.inferred_packets == 0)
+        {
+            tracked.queued_at_us = Some(now_us);
+        }
     }
 
     pub fn byte_totals(&self) -> FlowByteTotals {
@@ -165,29 +186,19 @@ impl FlowTracker {
             .collect()
     }
 
-    pub fn uninferred_candidates(&self, eligible: impl Fn(&FlowData) -> bool) -> Vec<ClaimCandidate> {
-        self.active
-            .iter()
-            .filter_map(|(key, entry)| {
-                let tracked = entry.lock();
-                (tracked.data.last_time_us > tracked.last_inferred_us && eligible(&tracked.data)).then(|| {
-                    ClaimCandidate {
-                        key: *key,
-                        last_inferred_us: tracked.last_inferred_us,
-                        start_time_us: tracked.data.start_time_us,
-                    }
-                })
-            })
-            .collect()
-    }
-
-    pub fn claim(&self, keys: &[FlowKey]) -> Vec<FlowSnapshot> {
+    pub fn claim(&self, keys: &[FlowKey]) -> Vec<ClaimedFlow> {
         keys.iter()
             .filter_map(|key| {
                 let entry = self.active.get(key)?;
                 let mut tracked = entry.lock();
-                tracked.last_inferred_us = tracked.data.last_time_us;
-                Some(FlowSnapshot::from_flow_data(&tracked.data))
+                let queued_at_us = tracked.queued_at_us.take();
+                let first_queued_at_us = queued_at_us.filter(|_| tracked.inferred_packets == 0);
+                tracked.inferred_packets = tracked.packets;
+                tracked.next_trigger = InferenceTrigger::next_threshold(tracked.inferred_packets);
+                Some(ClaimedFlow {
+                    snapshot: FlowSnapshot::from_flow_data(&tracked.data),
+                    first_queued_at_us,
+                })
             })
             .collect()
     }
@@ -286,33 +297,107 @@ mod tests {
         }
     }
 
-    fn claim_all(tracker: &FlowTracker) -> Vec<FlowSnapshot> {
-        let keys: Vec<_> = tracker.uninferred_candidates(|_| true).iter().map(|c| c.key).collect();
-        tracker.claim(&keys)
+    fn tracker_with_queue(queue_capacity: usize) -> FlowTracker {
+        FlowTracker::new(
+            10000,
+            test_limits(),
+            InferenceTrigger::new(5, 5),
+            Arc::new(InferenceQueue::new(queue_capacity)),
+            None,
+        )
+    }
+
+    fn send(tracker: &FlowTracker, count: u64) {
+        for i in 0..count {
+            tracker.process_packet(make_packet(1_000_000 + i, TCP_ACK), false);
+        }
+    }
+
+    fn other_flow_packet(src_port: u16) -> UserPacket {
+        let mut packet = make_packet(1_000_000, TCP_ACK);
+        packet.src_port = src_port;
+        packet
     }
 
     #[test]
-    fn late_older_packet_does_not_hide_newer_data_from_inference() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
-        tracker.process_packet(make_packet(2_000_000, TCP_SYN), false);
-        tracker.process_packet(make_packet(3_000_000, TCP_ACK), false);
-        claim_all(&tracker);
+    fn flow_is_queued_once_when_it_reaches_min_packets() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 4);
+        assert!(tracker.queue.next_batch(16).is_empty());
 
-        tracker.process_packet(make_packet(4_000_000, TCP_ACK), false);
-        tracker.process_packet(make_packet(1_000_000, TCP_ACK), false);
+        send(&tracker, 4);
 
-        let snapshots = claim_all(&tracker);
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(
-            (snapshots[0].start_time_us, snapshots[0].last_time_us),
-            (1_000_000, 4_000_000)
-        );
+        assert_eq!(tracker.queue.next_batch(16).len(), 1);
+        assert!(tracker.queue.next_batch(16).is_empty());
+    }
+
+    #[test]
+    fn claimed_flow_is_queued_again_when_its_packet_count_doubles() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 6);
+        let keys = tracker.queue.next_batch(16);
+        assert_eq!(tracker.claim(&keys)[0].snapshot.packet_count, 6);
+
+        send(&tracker, 5);
+        assert!(tracker.queue.next_batch(16).is_empty());
+        send(&tracker, 1);
+
+        assert_eq!(tracker.queue.next_batch(16), keys);
+    }
+
+    #[test]
+    fn full_queue_counts_and_retries_on_the_next_packet() {
+        let tracker = tracker_with_queue(1);
+        for _ in 0..5 {
+            tracker.process_packet(other_flow_packet(1), false);
+        }
+        send(&tracker, 5);
+        assert_eq!(tracker.queue.take_full(), 1);
+        tracker.queue.next_batch(1);
+
+        send(&tracker, 1);
+
+        assert_eq!(tracker.queue.next_batch(1).len(), 1);
+    }
+
+    #[test]
+    fn first_inferences_are_taken_before_followups() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 5);
+        let keys = tracker.queue.next_batch(16);
+        tracker.claim(&keys);
+        send(&tracker, 5);
+        for _ in 0..5 {
+            tracker.process_packet(other_flow_packet(1), false);
+        }
+
+        let batch = tracker.queue.next_batch(16);
+
+        assert_eq!(batch.iter().map(|key| key.src_port).collect::<Vec<_>>(), vec![1, 12345]);
+    }
+
+    #[test]
+    fn flow_past_the_per_direction_packet_cap_is_still_requeued() {
+        let tracker = tracker_with_queue(16);
+        let mut inferences = 0;
+        for i in 0..2560 {
+            tracker.process_packet(make_packet(1_000_000 + i, TCP_ACK), false);
+            inferences += tracker.claim(&tracker.queue.next_batch(16)).len();
+        }
+
+        assert_eq!(inferences, 10);
     }
 
     #[test]
     fn new_flows_publish_one_connection_start_each() {
         let (tx, mut rx) = mpsc::channel(1);
-        let tracker = FlowTracker::new(10000, test_limits(), Some(tx));
+        let tracker = FlowTracker::new(
+            10000,
+            test_limits(),
+            InferenceTrigger::new(5, 5),
+            Arc::new(InferenceQueue::new(16)),
+            Some(tx),
+        );
         let mut second = make_packet(1_000_000, TCP_SYN);
         second.src_port = 23456;
 
@@ -332,7 +417,7 @@ mod tests {
 
     #[test]
     fn reverse_packet_updates_existing_flow_backward_side() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let tracker = tracker_with_queue(16);
         let first = make_packet(1_000_000, TCP_SYN);
         let mut reply = make_packet(1_001_000, TCP_ACK);
         (reply.src_ip, reply.dst_ip) = (reply.dst_ip, reply.src_ip);
@@ -356,26 +441,8 @@ mod tests {
     }
 
     #[test]
-    fn uninferred_snapshots_do_not_drain_packet_history() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
-
-        tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
-        tracker.process_packet(make_packet(1_001_000, TCP_ACK), false);
-
-        let first_snapshot = claim_all(&tracker);
-        assert_eq!(first_snapshot[0].packet_count, 2);
-
-        tracker.process_packet(make_packet(1_002_000, TCP_ACK), false);
-        tracker.process_packet(make_packet(1_003_000, TCP_ACK), false);
-        tracker.process_packet(make_packet(1_004_000, TCP_ACK), false);
-
-        let second_snapshot = claim_all(&tracker);
-        assert_eq!(second_snapshot[0].packet_count, 5);
-    }
-
-    #[test]
     fn byte_totals_count_both_packet_directions_and_survive_eviction() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let tracker = tracker_with_queue(16);
         let mut reply = make_packet(1_001_000, TCP_ACK);
         (reply.src_ip, reply.dst_ip) = (reply.dst_ip, reply.src_ip);
         (reply.src_port, reply.dst_port) = (reply.dst_port, reply.src_port);
@@ -396,7 +463,7 @@ mod tests {
 
     #[test]
     fn cleanup_removes_idle_flows() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let tracker = tracker_with_queue(16);
         let base_ts = 1_000_000_000u64;
 
         let pkt = make_packet(base_ts, 0x02);
@@ -411,7 +478,7 @@ mod tests {
 
     #[test]
     fn cleanup_keeps_active_flows() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let tracker = tracker_with_queue(16);
         let base_ts = 1_000_000_000u64;
 
         let pkt = make_packet(base_ts, 0x02);
@@ -425,7 +492,7 @@ mod tests {
 
     #[test]
     fn cleanup_removes_terminated_flows_after_short_idle() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let tracker = tracker_with_queue(16);
         let base_ts = 1_000_000_000u64;
 
         let pkt1 = make_packet(base_ts, 0x02);
@@ -442,7 +509,7 @@ mod tests {
 
     #[test]
     fn cleanup_keeps_recently_terminated_flows() {
-        let tracker = FlowTracker::new(10000, test_limits(), None);
+        let tracker = tracker_with_queue(16);
         let base_ts = 1_000_000_000u64;
 
         let pkt1 = make_packet(base_ts, 0x02);

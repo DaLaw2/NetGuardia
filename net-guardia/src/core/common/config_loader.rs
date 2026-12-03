@@ -38,8 +38,8 @@ mod tests {
 
         let cfg = load_app_config(&db).await.expect("load config");
 
-        assert_eq!(cfg.ml.inference.inference_interval_secs, 5);
-        assert_eq!(cfg.ml.inference.inference_batch_size, 200);
+        assert_eq!(cfg.ml.inference.flow_cleanup_interval_secs, 5);
+        assert_eq!(cfg.ml.inference.inference_batch_size, 256);
         assert_eq!(cfg.system.database_path, "net-guardia.db");
     }
 

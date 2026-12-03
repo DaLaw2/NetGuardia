@@ -37,7 +37,7 @@ async fn get_status(engine: web::Data<Engine>) -> impl Responder {
         "active": true,
         "mode": if has_traffic_logger { "traffic_logging" } else { "inference" },
         "total_flows": total_flows,
-        "inference_interval_secs": engine.inference_interval_secs(),
+        "inference_workers": engine.inference_workers(),
     }))
 }
 
