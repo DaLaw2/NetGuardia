@@ -10,8 +10,6 @@ pub struct EbpfConfig {
     pub ingress_ifname: String,
     #[setting(section = "network", key = "egress_interface", default = "eth1")]
     pub egress_ifname: String,
-    #[setting(section = "xdp", key = "channel_size", default = "4096")]
-    pub channel_size: usize,
     #[setting(section = "xdp", key = "fill_queue_size", default = "4096")]
     pub fill_queue_size: u32,
     #[setting(section = "xdp", key = "comp_queue_size", default = "4096")]
@@ -24,16 +22,10 @@ pub struct EbpfConfig {
     pub frame_size: u32,
     #[setting(section = "xdp", key = "frame_count", default = "4096")]
     pub frame_count: u32,
-    #[setting(section = "xdp", key = "packet_buffer_size", default = "2048")]
-    pub packet_buffer_size: usize,
-    #[setting(section = "xdp", key = "buffer_pool_capacity", default = "1024")]
-    pub buffer_pool_capacity: usize,
     #[setting(section = "xdp", key = "xsk_completion_batch_size", default = "256")]
     pub xsk_completion_batch_size: usize,
     #[setting(section = "xdp", key = "xsk_rx_batch_size", default = "64")]
     pub xsk_rx_batch_size: usize,
-    #[setting(section = "xdp", key = "xsk_tx_batch_size", default = "64")]
-    pub xsk_tx_batch_size: usize,
     #[setting(section = "xdp", key = "default_packet_rate", default = "10000", api = false)]
     pub default_packet_rate: u64,
     #[setting(section = "xdp", key = "default_syn_rate", default = "100", api = false)]
@@ -46,12 +38,8 @@ pub struct EbpfConfig {
 
 impl EbpfConfig {
     pub fn validate(&self) -> Result<(), SystemError> {
-        require_config_field(self.channel_size > 0, "ebpf.channel_size")?;
-        require_config_field(self.packet_buffer_size > 0, "ebpf.packet_buffer_size")?;
-        require_config_field(self.buffer_pool_capacity > 0, "ebpf.buffer_pool_capacity")?;
         require_config_field(self.xsk_completion_batch_size > 0, "ebpf.xsk_completion_batch_size")?;
-        require_config_field(self.xsk_rx_batch_size > 0, "ebpf.xsk_rx_batch_size")?;
-        require_config_field(self.xsk_tx_batch_size > 0, "ebpf.xsk_tx_batch_size")
+        require_config_field(self.xsk_rx_batch_size > 0, "ebpf.xsk_rx_batch_size")
     }
 }
 
@@ -61,10 +49,9 @@ mod tests {
 
     #[test]
     fn zero_runtime_sizes_are_invalid() {
-        let invalid_cases: [fn(&mut EbpfConfig); 3] = [
-            |cfg: &mut EbpfConfig| cfg.channel_size = 0,
-            |cfg: &mut EbpfConfig| cfg.packet_buffer_size = 0,
-            |cfg: &mut EbpfConfig| cfg.buffer_pool_capacity = 0,
+        let invalid_cases: [fn(&mut EbpfConfig); 2] = [
+            |cfg: &mut EbpfConfig| cfg.xsk_completion_batch_size = 0,
+            |cfg: &mut EbpfConfig| cfg.xsk_rx_batch_size = 0,
         ];
 
         for apply_invalid in invalid_cases {
