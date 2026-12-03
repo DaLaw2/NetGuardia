@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::error::Error as _;
 use std::ffi::CString;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -480,17 +481,33 @@ impl XskPair {
 
         let (umem, frame_descs) = Umem::new(umem_config, frame_count, false).map_err(EbpfError::UmemSetFailed)?;
 
-        let socket_config = SocketConfig::builder()
-            .tx_queue_size(tx_queue_size)
-            .rx_queue_size(rx_queue_size)
-            .bind_flags(BindFlags::XDP_COPY)
-            .libxdp_flags(LibxdpFlags::XSK_LIBXDP_FLAGS_INHIBIT_PROG_LOAD)
-            .build();
+        let socket_config = |bind_flags| {
+            SocketConfig::builder()
+                .tx_queue_size(tx_queue_size)
+                .rx_queue_size(rx_queue_size)
+                .bind_flags(bind_flags)
+                .libxdp_flags(LibxdpFlags::XSK_LIBXDP_FLAGS_INHIBIT_PROG_LOAD)
+                .build()
+        };
 
         let interface = Interface::new(rx_ifname_c);
 
-        let (tx, rx, queue) =
-            unsafe { Socket::new(socket_config, &umem, &interface, queue_id).map_err(EbpfError::SocketSetFailed)? };
+        let (tx, rx, queue, mode) =
+            match unsafe { Socket::new(socket_config(BindFlags::XDP_ZEROCOPY), &umem, &interface, queue_id) } {
+                Ok((tx, rx, queue)) => (tx, rx, queue, "zero-copy"),
+                Err(e) => {
+                    let reason = e
+                        .source()
+                        .map_or_else(|| e.to_string(), |source| format!("{e}: {source}"));
+                    log!(EbpfLog::XskZeroCopyUnavailable(rx_ifname.to_string(), queue_id, reason));
+                    let (tx, rx, queue) = unsafe {
+                        Socket::new(socket_config(BindFlags::XDP_COPY), &umem, &interface, queue_id)
+                            .map_err(EbpfError::SocketSetFailed)?
+                    };
+                    (tx, rx, queue, "copy")
+                }
+            };
+        log!(EbpfLog::XskBindMode(rx_ifname.to_string(), queue_id, mode.to_string()));
 
         let (mut fill_queue, comp_queue) = queue.ok_or(EbpfError::AfXdpQueueUnavailable(direction, queue_id))?;
 

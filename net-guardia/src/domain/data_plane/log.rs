@@ -9,6 +9,12 @@ loggable! {
         #[error("AF_XDP socket on {ifname} queue {queue_id} started")]
         XskQueueStarted { ifname: String, queue_id: u32 } => tracing::Level::INFO,
 
+        #[error("AF_XDP socket on {ifname} queue {queue_id} bound in {mode} mode")]
+        XskBindMode { ifname: String, queue_id: u32, mode: String } => tracing::Level::INFO,
+
+        #[error("AF_XDP socket on {ifname} queue {queue_id} cannot bind in zero-copy mode ({error}); falling back to copy mode")]
+        XskZeroCopyUnavailable { ifname: String, queue_id: u32, error: String } => tracing::Level::INFO,
+
         #[error("AF_XDP socket on {ifname} queue {queue_id} is down ({reason}); its traffic passes through the kernel, retrying in {retry_secs}s")]
         XskQueueRestarting { ifname: String, queue_id: u32, reason: String, retry_secs: u64 } => tracing::Level::WARN,
 
