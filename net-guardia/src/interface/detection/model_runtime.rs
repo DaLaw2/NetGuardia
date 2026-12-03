@@ -14,7 +14,6 @@ pub trait ModelRuntime: Send + Sync {
     fn run_stage_batch(
         &self,
         rows: &[Vec<f32>],
-        batch_size: usize,
         n_features: usize,
         stage_kind: StageKind,
         output_heads: &[OutputHeadSpec],
@@ -22,11 +21,5 @@ pub trait ModelRuntime: Send + Sync {
 }
 
 pub trait ModelRuntimeLoader: Send + Sync {
-    fn load(
-        &self,
-        model_path: &Path,
-        model_name: &str,
-        features: usize,
-        batch_size: usize,
-    ) -> Result<Arc<dyn ModelRuntime>, MLError>;
+    fn load(&self, model_path: &Path, model_name: &str, features: usize) -> Result<Arc<dyn ModelRuntime>, MLError>;
 }

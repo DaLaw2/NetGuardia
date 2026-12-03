@@ -23,14 +23,8 @@ const _: fn() = || {
 pub struct OnnxRuntimeLoader;
 
 impl ModelRuntimeLoader for OnnxRuntimeLoader {
-    fn load(
-        &self,
-        model_path: &Path,
-        model_name: &str,
-        features: usize,
-        batch_size: usize,
-    ) -> Result<Arc<dyn ModelRuntime>, MLError> {
-        load_model(model_path, model_name, features, batch_size).map(|model| Arc::new(model) as Arc<dyn ModelRuntime>)
+    fn load(&self, model_path: &Path, model_name: &str, features: usize) -> Result<Arc<dyn ModelRuntime>, MLError> {
+        load_model(model_path, model_name, features).map(|model| Arc::new(model) as Arc<dyn ModelRuntime>)
     }
 }
 
@@ -43,12 +37,11 @@ impl ModelRuntime for OnnxModel {
     fn run_stage_batch(
         &self,
         rows: &[Vec<f32>],
-        batch_size: usize,
         n_features: usize,
         stage_kind: StageKind,
         output_heads: &[OutputHeadSpec],
     ) -> Result<Vec<RuntimeTensor>, MLError> {
-        let input = padded_input(rows, batch_size, n_features)?;
+        let input = input_matrix(rows, n_features)?;
         match stage_kind {
             StageKind::Autoencoder => self.run_autoencoder_stage_input(input, rows.len(), n_features, output_heads),
             StageKind::Classifier | StageKind::Generic => self.run_generic_stage_input(input, rows.len(), output_heads),
@@ -236,12 +229,10 @@ fn ensure_finite_values(
     Ok(())
 }
 
-fn padded_input(
-    rows: &[Vec<f32>],
-    batch_size: usize,
-    n_features: usize,
-) -> Result<tract_ndarray::Array2<f32>, MLError> {
-    validate_batch_shape(rows.len(), batch_size, n_features)?;
+fn input_matrix(rows: &[Vec<f32>], n_features: usize) -> Result<tract_ndarray::Array2<f32>, MLError> {
+    if n_features == 0 {
+        return Err(MLError::ConfigInvalid("model runtime feature count is zero"));
+    }
     for (idx, row) in rows.iter().enumerate() {
         if row.len() < n_features {
             return Err(MLError::ConfigInvalid(format!(
@@ -252,68 +243,23 @@ fn padded_input(
     }
 
     Ok(tract_ndarray::Array2::<f32>::from_shape_fn(
-        (batch_size, n_features),
-        |(i, j)| {
-            if i < rows.len() { rows[i][j] } else { 0.0 }
-        },
+        (rows.len(), n_features),
+        |(i, j)| rows[i][j],
     ))
 }
 
-#[cfg(test)]
-fn padded_input_from_flat(
-    rows_flat: &[f32],
-    row_count: usize,
-    batch_size: usize,
-    n_features: usize,
-) -> Result<tract_ndarray::Array2<f32>, MLError> {
-    validate_batch_shape(row_count, batch_size, n_features)?;
-    let required_len = row_count
-        .checked_mul(n_features)
-        .ok_or(MLError::ConfigInvalid("model runtime feature buffer length overflow"))?;
-    if rows_flat.len() < required_len {
-        return Err(MLError::ConfigInvalid(format!(
-            "model runtime feature buffer has {} values, expected at least {required_len}",
-            rows_flat.len()
-        )));
-    }
-
-    let mut input = tract_ndarray::Array2::<f32>::zeros((batch_size, n_features));
-    let Some(input_slice) = input.as_slice_mut() else {
-        return Err(MLError::ConfigInvalid("model runtime input array is not contiguous"));
-    };
-    input_slice[..required_len].copy_from_slice(&rows_flat[..required_len]);
-    Ok(input)
-}
-
-fn validate_batch_shape(row_count: usize, batch_size: usize, n_features: usize) -> Result<(), MLError> {
-    if n_features == 0 {
-        return Err(MLError::ConfigInvalid("model runtime feature count is zero"));
-    }
-    if row_count > batch_size {
-        return Err(MLError::ConfigInvalid(format!(
-            "model runtime row count {row_count} exceeds batch size {batch_size}"
-        )));
-    }
-    Ok(())
-}
-
-fn load_model(model_path: &Path, model_name: &str, features: usize, batch_size: usize) -> Result<OnnxModel, MLError> {
-    log!(MLLog::ModelLoading(model_name.to_string(), features, batch_size));
+fn load_model(model_path: &Path, model_name: &str, features: usize) -> Result<OnnxModel, MLError> {
+    log!(MLLog::ModelLoading(model_name.to_string(), features));
 
     let start = Instant::now();
-    let result = load_model_inner(model_path, model_name, features, batch_size);
+    let result = load_model_inner(model_path, model_name, features);
     let elapsed_ms = start.elapsed().as_millis() as u64;
     log!(MLLog::ModelLoadComplete(model_name.to_string(), elapsed_ms));
 
     result
 }
 
-fn load_model_inner(
-    model_path: &Path,
-    model_name: &str,
-    features: usize,
-    batch_size: usize,
-) -> Result<OnnxModel, MLError> {
+fn load_model_inner(model_path: &Path, model_name: &str, features: usize) -> Result<OnnxModel, MLError> {
     let mut onnx_model = onnx()
         .model_for_path(model_path)
         .map_err(|e| MLError::ModelLoadFailed(model_path.to_path_buf(), format!("parse ONNX: {e}")))?;
@@ -331,8 +277,9 @@ fn load_model_inner(
         }
     }
 
+    let batch = onnx_model.symbols.sym("N");
     onnx_model
-        .set_input_fact(0, f32::fact([batch_size, features]).into())
+        .set_input_fact(0, f32::fact([TDim::from(batch), features.to_dim()]).into())
         .map_err(|e| MLError::ModelLoadFailed(model_path.to_path_buf(), format!("set_input_fact: {e}")))?;
 
     let model = onnx_model
@@ -391,23 +338,28 @@ mod tests {
     }
 
     #[test]
-    fn padded_input_rejects_short_rows() {
+    fn input_matrix_rejects_short_rows() {
         let rows = vec![vec![1.0, 2.0]];
-        let err = padded_input(&rows, 1, 3).expect_err("short row should be rejected");
+        let err = input_matrix(&rows, 3).expect_err("short row should be rejected");
         assert!(matches!(err, MLError::ConfigInvalid { .. }), "got {err:?}");
     }
 
     #[test]
-    fn padded_input_from_flat_rejects_short_buffer() {
-        let err = padded_input_from_flat(&[1.0, 2.0], 1, 1, 3).expect_err("short buffer should be rejected");
-        assert!(matches!(err, MLError::ConfigInvalid { .. }), "got {err:?}");
-    }
-
-    #[test]
-    fn padded_input_rejects_row_count_over_batch_size() {
-        let rows = vec![vec![1.0], vec![2.0]];
-        let err = padded_input(&rows, 1, 1).expect_err("row count above batch size should be rejected");
-        assert!(matches!(err, MLError::ConfigInvalid { .. }), "got {err:?}");
+    fn classifier_runs_any_row_count_without_padding() {
+        let cls_path = workspace_model("classifier.onnx");
+        if !cls_path.exists() {
+            eprintln!("skipping: models/classifier.onnx absent");
+            return;
+        }
+        let model = load_model(&cls_path, "classifier", 32).expect("load classifier");
+        for row_count in [1usize, 300] {
+            let input = tract_ndarray::Array2::<f32>::zeros((row_count, 32));
+            let outputs = model
+                .model
+                .run(tvec![input.into_tensor().into()])
+                .expect("run classifier");
+            assert_eq!(outputs[0].shape()[0], row_count);
+        }
     }
 
     #[test]
