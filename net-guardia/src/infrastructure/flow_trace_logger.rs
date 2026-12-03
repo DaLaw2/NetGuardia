@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
+use crossbeam::channel::{Receiver, Sender, bounded};
 use macros::log;
 use tokio::sync::broadcast;
 
@@ -85,16 +85,8 @@ impl TrafficLogger {
 }
 
 impl FlowTraceSink for TrafficLogger {
-    fn log_row(&self, csv_line: String) {
-        match self.sender.try_send(csv_line) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                log!(MLLog::TrafficLogChannelBackpressure);
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                log!(MLLog::TrafficLogChannelDisconnected);
-            }
-        }
+    fn log_row(&self, csv_line: String) -> bool {
+        self.sender.try_send(csv_line).is_ok()
     }
 
     fn directory(&self) -> &Path {
