@@ -338,7 +338,7 @@ impl Inference {
         results
     }
 
-    pub fn record_tick_qps(&self, flows_per_second: f32) {
+    pub fn record_qps(&self, flows_per_second: f32) {
         self.qps_recent
             .store(flows_per_second.max(0.0) as u32, Ordering::Relaxed);
     }

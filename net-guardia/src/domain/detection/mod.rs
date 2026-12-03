@@ -6,6 +6,7 @@ pub mod flow_features;
 pub mod flow_observation;
 pub mod flow_tracker;
 pub mod fusion_math;
+pub mod inference_trigger;
 pub mod log;
 pub mod manifest;
 pub mod ml_detection;

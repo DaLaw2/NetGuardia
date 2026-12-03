@@ -118,9 +118,10 @@ impl InferenceRuntime {
             min_packets: config.ml.inference.min_packets_for_inference,
             min_packets_floor: config.ml.inference.min_packets_floor,
             batch_size: config.ml.inference.inference_batch_size,
-            inference_interval_secs: config.ml.inference.inference_interval_secs,
+            workers: config.ml.inference.inference_workers,
+            queue_capacity: config.ml.inference.inference_queue_capacity,
+            cleanup_interval_secs: config.ml.inference.flow_cleanup_interval_secs,
             aggregator_window_secs: config.ml.inference.aggregator_window_secs,
-            confirmation_window_fraction: config.ml.inference.confirmation_window_fraction,
         };
 
         let flow_limits = FlowLimits {

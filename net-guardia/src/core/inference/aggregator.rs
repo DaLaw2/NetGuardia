@@ -7,7 +7,6 @@ use crate::domain::detection::ml_detection::FlowKey;
 #[derive(Default)]
 struct FlowDetections {
     hits: Vec<Instant>,
-    required: usize,
 }
 
 pub struct AttackAggregator {
@@ -38,25 +37,12 @@ impl AttackAggregator {
         flow.hits
             .retain(|time| now.duration_since(*time) < self.window_duration);
         flow.hits.push(now);
-        flow.required = required_confirmations;
         if flow.hits.len() < required_confirmations {
             return false;
         }
         drop(flow);
         self.detections.remove(flow_key);
         true
-    }
-
-    pub fn is_pending_confirmation(&self, flow_key: &FlowKey) -> bool {
-        let now = Instant::now();
-        self.detections.get(flow_key).is_some_and(|flow| {
-            let live = flow
-                .hits
-                .iter()
-                .filter(|time| now.duration_since(**time) < self.window_duration)
-                .count();
-            live > 0 && live < flow.required
-        })
     }
 
     pub fn cleanup(&self) {

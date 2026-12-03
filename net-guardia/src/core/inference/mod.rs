@@ -3,6 +3,7 @@ pub mod alert;
 pub mod drift_detector;
 pub mod engine;
 pub mod flow_tracker;
+pub mod inference_queue;
 pub mod inference_runtime;
 pub mod model_adapter;
 pub mod model_loader;
