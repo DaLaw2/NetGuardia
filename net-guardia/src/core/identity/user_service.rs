@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::common::error::codec::CodecError;
+use crate::domain::common::utc_timestamp;
 use crate::domain::identity::auth::{DEFAULT_ADMIN_USERNAME, GROUP_ADMIN, ROLE_ADMIN, ROLE_VIEWER};
 use crate::domain::identity::error::UserError;
 use crate::domain::identity::validation::validate_password;
@@ -25,6 +26,7 @@ pub struct UserListResponse {
     pub username: String,
     pub role: String,
     pub force_password_change: bool,
+    #[serde(serialize_with = "utc_timestamp::serialize")]
     pub created_at: String,
     pub groups: Vec<UserGroupMembershipResponse>,
 }

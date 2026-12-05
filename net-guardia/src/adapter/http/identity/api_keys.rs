@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::adapter::http::helpers::{bad_request, internal_error, not_found};
 use crate::adapter::http::middleware::extractor::AuthClaims;
+use crate::domain::common::utc_timestamp;
 use crate::domain::identity::auth::PermissionLevel;
 use crate::domain::identity::validation::validate_api_key_name;
 use crate::interface::identity::api_key::ApiKeyRepo;
@@ -27,8 +28,8 @@ async fn list_keys(_auth: AuthClaims, db: web::Data<dyn ApiKeyRepo>) -> HttpResp
                         "id": k.id,
                         "name": k.name,
                         "permission_level": k.permission_level,
-                        "created_at": k.created_at,
-                        "last_used_at": k.last_used_at,
+                        "created_at": utc_timestamp::to_rfc3339(&k.created_at),
+                        "last_used_at": k.last_used_at.as_deref().map(utc_timestamp::to_rfc3339),
                     })
                 })
                 .collect();

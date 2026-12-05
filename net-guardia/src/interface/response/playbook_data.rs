@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::domain::common::utc_timestamp;
 use crate::domain::response::condition::CreateConditionInput;
 
 #[derive(Clone)]
@@ -66,6 +67,7 @@ pub struct ExecutionView {
     pub source_ip: Option<String>,
     pub trigger_event: String,
     pub actions_executed: serde_json::Value,
+    #[serde(serialize_with = "utc_timestamp::serialize")]
     pub created_at: String,
 }
 
@@ -74,6 +76,7 @@ pub struct ActiveBlockView {
     pub id: i64,
     pub source_ip: String,
     pub playbook_id: i64,
+    #[serde(serialize_with = "utc_timestamp::serialize")]
     pub expires_at: String,
 }
 
@@ -82,6 +85,26 @@ pub struct PendingUnblock {
     pub id: i64,
     pub source_ip: String,
     pub retry_count: i64,
+    #[serde(serialize_with = "utc_timestamp::serialize_option")]
     pub exhausted_at: Option<String>,
     pub last_error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_block_expiry_is_serialized_as_utc() {
+        let block = ActiveBlockView {
+            id: 1,
+            source_ip: "203.0.113.9".to_string(),
+            playbook_id: 2,
+            expires_at: "2026-12-05 03:30:00".to_string(),
+        };
+
+        let json = serde_json::to_value(&block).expect("serialize block");
+
+        assert_eq!(json["expires_at"], "2026-12-05T03:30:00Z");
+    }
 }
