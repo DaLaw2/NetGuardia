@@ -13,6 +13,7 @@ use tokio::time::{sleep, timeout};
 use crate::common::error::suricata::SuricataError;
 use crate::common::log::suricata::SuricataLog;
 use crate::domain::common::config::AppConfig;
+use crate::domain::common::config::suricata::SuricataConfig;
 use crate::domain::detection::suricata_health::SuricataHealth;
 use crate::infrastructure::health::TaskExit;
 use crate::interface::error::Error;
@@ -135,21 +136,24 @@ impl SuricataManager {
         ));
 
         let mut cmd = Command::new(&sc.binary_path);
-        cmd.arg("-c")
-            .arg(&sc.config_path)
-            .arg("--af-packet")
-            .arg(iface)
-            .arg("-l")
-            .arg(
-                Path::new(&sc.eve_log_path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| ".".to_string()),
-            )
-            .kill_on_drop(true);
+        cmd.args(Self::command_args(sc)).kill_on_drop(true);
 
         let child = cmd.spawn().map_err(SuricataError::SpawnFailed)?;
         Ok(child)
+    }
+
+    fn command_args(sc: &SuricataConfig) -> [String; 5] {
+        let log_dir = Path::new(&sc.eve_log_path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".".to_string());
+        [
+            "-c".to_string(),
+            sc.config_path.clone(),
+            format!("--af-packet={}", sc.mirror_interface),
+            "-l".to_string(),
+            log_dir,
+        ]
     }
 
     async fn graceful_stop(child: &mut Child) {
@@ -176,5 +180,27 @@ impl SuricataManager {
 impl SuricataHealthQuery for SuricataManager {
     fn get_suricata_health(&self) -> SuricataHealth {
         (**self.health.load()).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SuricataManager;
+    use crate::domain::common::config::suricata::SuricataConfig;
+
+    #[test]
+    fn mirror_interface_is_passed_as_the_af_packet_option_value() {
+        let args = SuricataManager::command_args(&SuricataConfig::defaults());
+
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "/etc/netguardia/suricata.yaml",
+                "--af-packet=ngmirror0",
+                "-l",
+                "/var/log/netguardia"
+            ]
+        );
     }
 }
