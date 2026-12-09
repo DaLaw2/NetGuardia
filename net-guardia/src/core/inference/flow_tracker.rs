@@ -83,14 +83,14 @@ impl FlowTracker {
 
         if let Some(entry) = self.active.get(&packet_key) {
             packet.is_forward = true;
-            self.record_packet(&entry, &packet);
+            self.record_packet(&entry, &packet, is_ingress);
             return;
         }
 
         let reversed_key = packet_key.reverse();
         if let Some(entry) = self.active.get(&reversed_key) {
             packet.is_forward = false;
-            self.record_packet(&entry, &packet);
+            self.record_packet(&entry, &packet, is_ingress);
             return;
         }
 
@@ -137,7 +137,7 @@ impl FlowTracker {
                 retiring: false,
             }))
         });
-        self.record_packet(&entry, &packet);
+        self.record_packet(&entry, &packet, is_ingress);
         if created
             && let Some(tx) = &self.connection_tx
             && tx.try_send(actual_key).is_err()
@@ -146,15 +146,19 @@ impl FlowTracker {
         }
     }
 
-    fn record_packet(&self, entry: &FlowEntry, packet: &UserPacket) {
-        let (direction, ip_version) = {
+    fn record_packet(&self, entry: &FlowEntry, packet: &UserPacket, is_ingress: bool) {
+        {
             let mut tracked = entry.lock();
             tracked.data.add_packet(packet, &self.limits);
             tracked.packets += 1;
             self.signal_if_due(&mut tracked, packet.timestamp_us);
-            (tracked.data.direction, tracked.data.flow_key.ip_version)
+        }
+        let direction = if is_ingress {
+            Direction::Ingress
+        } else {
+            Direction::Egress
         };
-        self.byte_counters[byte_counter_index(direction, ip_version)]
+        self.byte_counters[byte_counter_index(direction, packet.ip_version)]
             .fetch_add(u64::from(packet.packet_length), Ordering::Relaxed);
     }
 
@@ -533,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_totals_count_both_packet_directions_and_survive_eviction() {
+    fn byte_totals_follow_packet_direction_and_survive_eviction() {
         let tracker = tracker_with_queue(16);
         let mut reply = make_packet(1_001_000, TCP_ACK);
         (reply.src_ip, reply.dst_ip) = (reply.dst_ip, reply.src_ip);
@@ -543,7 +547,8 @@ mod tests {
         tracker.process_packet(make_packet(1_000_000, TCP_SYN), false);
         tracker.process_packet(reply, true);
         let expected = FlowByteTotals {
-            egress_v4: 160,
+            ingress_v4: 60,
+            egress_v4: 100,
             ..FlowByteTotals::default()
         };
         assert_eq!(tracker.byte_totals(), expected);
