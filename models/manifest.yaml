@@ -106,6 +106,12 @@ stages:
         source: stage_output
         stage: anomaly_detector
         output: ae_anomaly_score
+    preprocessing:
+      - type: standard_scaler
+        sidecar: inference_config.json
+      - type: clip
+        min: -5.0
+        max: 5.0
     output_heads:
       - name: anomaly
         index: 0
