@@ -21,8 +21,14 @@ struct TrackedFlow {
     packets: usize,
     inferred_packets: usize,
     next_trigger: usize,
-    queued_at_us: Option<u64>,
+    pending: Option<Box<PendingInference>>,
     retiring: bool,
+}
+
+struct PendingInference {
+    snapshot: FlowSnapshot,
+    packets: usize,
+    queued_at_us: u64,
 }
 
 type FlowEntry = Arc<Mutex<TrackedFlow>>;
@@ -133,7 +139,7 @@ impl FlowTracker {
                 packets: 0,
                 inferred_packets: 0,
                 next_trigger: self.trigger.first_threshold(&key_for_init),
-                queued_at_us: None,
+                pending: None,
                 retiring: false,
             }))
         });
@@ -163,7 +169,7 @@ impl FlowTracker {
     }
 
     fn signal_if_due(&self, tracked: &mut TrackedFlow, now_us: u64) {
-        if tracked.queued_at_us.is_none() && tracked.packets >= tracked.next_trigger {
+        if tracked.pending.is_none() && tracked.packets >= tracked.next_trigger {
             self.enqueue(tracked, now_us);
         }
     }
@@ -171,7 +177,11 @@ impl FlowTracker {
     fn enqueue(&self, tracked: &mut TrackedFlow, now_us: u64) -> bool {
         let pushed = self.queue.push(tracked.data.flow_key, tracked.inferred_packets == 0);
         if pushed {
-            tracked.queued_at_us = Some(now_us);
+            tracked.pending = Some(Box::new(PendingInference {
+                snapshot: FlowSnapshot::from_flow_data(&tracked.data),
+                packets: tracked.packets,
+                queued_at_us: now_us,
+            }));
         }
         pushed
     }
@@ -217,12 +227,15 @@ impl FlowTracker {
                     return None;
                 };
                 let mut tracked = entry.lock();
-                let queued_at_us = tracked.queued_at_us.take();
-                let first_queued_at_us = queued_at_us.filter(|_| tracked.inferred_packets == 0);
-                tracked.inferred_packets = tracked.packets;
-                tracked.next_trigger = InferenceTrigger::next_threshold(tracked.inferred_packets);
+                let Some(pending) = tracked.pending.take() else {
+                    self.vanished.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                };
+                let first_queued_at_us = (tracked.inferred_packets == 0).then_some(pending.queued_at_us);
+                tracked.inferred_packets = pending.packets;
+                tracked.next_trigger = InferenceTrigger::next_threshold(pending.packets);
                 Some(ClaimedFlow {
-                    snapshot: FlowSnapshot::from_flow_data(&tracked.data),
+                    snapshot: pending.snapshot,
                     first_queued_at_us,
                 })
             })
@@ -287,7 +300,7 @@ impl FlowTracker {
         }
         let has_new_packets =
             flow.packets > flow.inferred_packets && flow.packets >= self.trigger.first_threshold(&flow.data.flow_key);
-        flow.retiring = flow.queued_at_us.is_some() || (has_new_packets && self.enqueue(flow, now_us));
+        flow.retiring = flow.pending.is_some() || (has_new_packets && self.enqueue(flow, now_us));
         flow.retiring
     }
 }
@@ -382,13 +395,37 @@ mod tests {
         let tracker = tracker_with_queue(16);
         send(&tracker, 6);
         let keys = tracker.queue.next_batch(16);
-        assert_eq!(tracker.claim(&keys)[0].snapshot.packet_count, 6);
+        tracker.claim(&keys);
 
-        send(&tracker, 5);
+        send(&tracker, 3);
         assert!(tracker.queue.next_batch(16).is_empty());
         send(&tracker, 1);
 
         assert_eq!(tracker.queue.next_batch(16), keys);
+    }
+
+    #[test]
+    fn claimed_flow_is_the_flow_as_it_was_when_queued() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 5);
+        let keys = tracker.queue.next_batch(16);
+        send(&tracker, 2);
+
+        let claimed = tracker.claim(&keys);
+
+        assert_eq!(claimed[0].snapshot.packet_count, 5);
+    }
+
+    #[test]
+    fn key_without_a_pending_inference_counts_as_vanished() {
+        let tracker = tracker_with_queue(16);
+        send(&tracker, 5);
+        let keys = tracker.queue.next_batch(16);
+
+        let claimed = tracker.claim(&[keys[0], keys[0]]);
+
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(tracker.take_vanished(), 1);
     }
 
     #[test]
@@ -440,7 +477,7 @@ mod tests {
     #[test]
     fn stale_flow_without_new_packets_is_removed_at_once() {
         let tracker = tracker_with_queue(16);
-        send(&tracker, 6);
+        send(&tracker, 5);
         tracker.claim(&tracker.queue.next_batch(16));
 
         assert_eq!(tracker.cleanup_stale_flows(LONG_AFTER_US), 1);
