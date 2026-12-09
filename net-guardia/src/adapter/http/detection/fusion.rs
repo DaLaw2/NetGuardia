@@ -5,6 +5,7 @@ use actix_web::{HttpResponse, Responder, Scope, web};
 use crate::adapter::http::helpers::{bad_request, internal_error};
 use crate::core::detection::metrics::FusionMetrics;
 use crate::domain::common::audit::AuditLogEntry;
+use crate::domain::common::utc_timestamp;
 use crate::interface::system::audit::AuditRepo;
 
 const EXPLAIN_RESPONSE_CAP: usize = 200;
@@ -71,7 +72,7 @@ fn render_fusion_evidence_entry(entry: &AuditLogEntry) -> serde_json::Value {
         "id": entry.id,
         "actor": entry.actor,
         "action": entry.action,
-        "created_at": entry.created_at,
+        "created_at": utc_timestamp::to_rfc3339(&entry.created_at),
         "detail": detail,
     })
 }

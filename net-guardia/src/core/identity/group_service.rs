@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::common::error::codec::CodecError;
 use crate::core::identity::user_service::parse_permissions;
+use crate::domain::common::utc_timestamp;
 use crate::domain::identity::auth::{GROUP_ADMIN, GROUP_VIEWER};
 use crate::domain::identity::error::GroupError;
 use crate::domain::identity::user::{GroupMemberView, UserGroupView};
@@ -22,6 +23,7 @@ pub struct GroupListResponse {
     pub name: String,
     pub description: String,
     pub permissions: serde_json::Value,
+    #[serde(serialize_with = "utc_timestamp::serialize")]
     pub created_at: String,
     pub members: Vec<GroupMemberResponse>,
 }
@@ -32,6 +34,7 @@ pub struct GroupDetailResponse {
     pub name: String,
     pub description: String,
     pub permissions: serde_json::Value,
+    #[serde(serialize_with = "utc_timestamp::serialize")]
     pub created_at: String,
     pub members: Vec<i64>,
 }
