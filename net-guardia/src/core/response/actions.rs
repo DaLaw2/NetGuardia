@@ -12,12 +12,9 @@ use crate::domain::common::event::{DetectionDiagnostic, ThreatDetectedEvent};
 use crate::domain::notification::alert::{AlertChannel, AlertRequest};
 use crate::domain::response::error::SoarError;
 use crate::domain::response::log::SoarLog;
-use crate::domain::response::outcome::FallbackOutcome;
-use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
+use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction};
 use crate::interface::data_plane::access_control::AccessControlPort;
 use crate::interface::error::Error;
-
-const FALLBACK_PLAYBOOK_ID: i64 = -1;
 
 impl SoarEngine {
     pub fn is_enforce_mode(&self) -> bool {
@@ -226,67 +223,6 @@ impl SoarEngine {
         ));
 
         Ok(format!("Logged at level '{}'", level))
-    }
-
-    pub async fn execute_fallback(&self, event: &ThreatDetectedEvent) -> Result<FallbackOutcome, Error> {
-        if self.matcher.admin_whitelist.load().contains(&event.source_ip) {
-            log!(SoarLog::WhitelistSkipped(
-                event.source_ip.clone(),
-                "fallback".to_string()
-            ));
-            return Ok(FallbackOutcome::WhitelistSkipped);
-        }
-        let fallback_cfg = self.matcher.config.load().soar.clone();
-        if event.confidence < fallback_cfg.fallback_min_confidence {
-            log!(SoarLog::FallbackBelowConfidence(
-                event.source_ip.clone(),
-                event.attack_type.clone(),
-                event.confidence,
-                fallback_cfg.fallback_min_confidence,
-            ));
-            return Ok(FallbackOutcome::BelowConfidence);
-        }
-        let Some(claimed_at) = self.matcher.try_claim_cooldown(
-            FALLBACK_PLAYBOOK_ID,
-            &event.source_ip,
-            fallback_cfg.fallback_cooldown_secs,
-        ) else {
-            log!(SoarLog::CooldownActive("fallback".to_string(), event.source_ip.clone()));
-            return Ok(FallbackOutcome::CooldownSkipped);
-        };
-        let fake_action = PlaybookAction {
-            action_order: 1,
-            action_type: ActionType::BlockIp,
-            params: PlaybookActionParams {
-                ttl_secs: Some(fallback_cfg.default_block_ttl_secs),
-                ..Default::default()
-            },
-        };
-
-        let block_result = self.execute_action(&fake_action, event, FALLBACK_PLAYBOOK_ID).await;
-        let result_json = match &block_result {
-            Ok(msg) => serde_json::json!({"action": "block_ip", "status": "ok", "message": msg}),
-            Err(e) => serde_json::json!({"action": "block_ip", "status": "error", "message": e.to_string()}),
-        };
-        let outcome = if block_result.is_ok() {
-            FallbackOutcome::Blocked
-        } else {
-            self.matcher
-                .release_cooldown(FALLBACK_PLAYBOOK_ID, &event.source_ip, claimed_at);
-            FallbackOutcome::BlockFailed
-        };
-        let actions_json = serde_json::to_string(&[result_json]).map_err(CodecError::SerializeFailed)?;
-        self.db
-            .insert_soar_execution(
-                FALLBACK_PLAYBOOK_ID,
-                Some(&event.source_ip),
-                &event.attack_type,
-                &actions_json,
-            )
-            .await?;
-
-        log!(SoarLog::FallbackExecuted(event.source_ip.clone()));
-        Ok(outcome)
     }
 }
 

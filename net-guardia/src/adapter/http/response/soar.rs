@@ -49,14 +49,14 @@ struct CreateConditionRequest {
 
 fn map_request_to_input(
     body: &CreatePlaybookRequest,
-    fallback_cooldown: i64,
+    default_cooldown: i64,
     max_ttl_secs: u64,
 ) -> Result<CreatePlaybookInput, String> {
     playbook_validator::validate_optional_positive_i64("condition_count", body.condition_count)
         .map_err(|e| e.to_string())?;
     playbook_validator::validate_optional_positive_i64("condition_window_secs", body.condition_window_secs)
         .map_err(|e| e.to_string())?;
-    let cooldown_secs = body.cooldown_secs.unwrap_or(fallback_cooldown);
+    let cooldown_secs = body.cooldown_secs.unwrap_or(default_cooldown);
     playbook_validator::validate_cooldown_secs(cooldown_secs).map_err(|e| e.to_string())?;
 
     let actions = body
@@ -136,7 +136,7 @@ async fn create_playbook(
     body: web::Json<CreatePlaybookRequest>,
 ) -> HttpResponse {
     let soar_cfg = app_config.load().soar.clone();
-    let input = match map_request_to_input(&body, soar_cfg.fallback_cooldown_secs, soar_cfg.max_ttl_secs) {
+    let input = match map_request_to_input(&body, soar_cfg.default_playbook_cooldown_secs, soar_cfg.max_ttl_secs) {
         Ok(input) => input,
         Err(e) => return bad_request(e),
     };
@@ -155,7 +155,7 @@ async fn update_playbook(
 ) -> HttpResponse {
     let id = path.into_inner();
     let soar_cfg = app_config.load().soar.clone();
-    let input = match map_request_to_input(&body, soar_cfg.fallback_cooldown_secs, soar_cfg.max_ttl_secs) {
+    let input = match map_request_to_input(&body, soar_cfg.default_playbook_cooldown_secs, soar_cfg.max_ttl_secs) {
         Ok(input) => input,
         Err(e) => return bad_request(e),
     };

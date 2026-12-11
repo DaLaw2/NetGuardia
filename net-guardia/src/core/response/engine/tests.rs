@@ -12,7 +12,7 @@ use crate::domain::data_plane::error::EbpfError;
 use crate::domain::detection::attack_type::CanonicalAttackType;
 use crate::domain::notification::alert::AlertRequest;
 use crate::domain::response::condition::{ConditionType, PlaybookCondition};
-use crate::domain::response::outcome::{FallbackOutcome, ThreatHandleOutcome};
+use crate::domain::response::outcome::ThreatHandleOutcome;
 use crate::domain::response::playbook::{ActionType, Playbook, PlaybookAction, PlaybookActionParams};
 use crate::interface::response::alert_dispatch::AlertDispatchPort;
 use crate::interface::response::playbook_data::{ActionInput, CreatePlaybookInput};
@@ -600,33 +600,6 @@ async fn condition_threshold_gte_passes() {
 }
 
 #[tokio::test]
-async fn fallback_does_not_record_cooldown_when_block_fails() {
-    let mock = Arc::new(MockAccessControl::new());
-    mock.should_fail.store(true, Ordering::SeqCst);
-    let engine = test_engine(mock.clone()).await;
-    let event = test_event(0.95, None, "1.2.3.4", false);
-
-    let failed = engine
-        .execute_fallback(&event)
-        .await
-        .expect("fallback should persist execution");
-    assert_eq!(failed, FallbackOutcome::BlockFailed);
-
-    mock.should_fail.store(false, Ordering::SeqCst);
-    let retried = engine
-        .execute_fallback(&event)
-        .await
-        .expect("retry should run after failure");
-    assert_eq!(
-        retried,
-        FallbackOutcome::Blocked,
-        "failed fallback block must not suppress a later retry"
-    );
-
-    assert_eq!(mock.blocked_ips.lock().as_slice(), &[event.source_ip]);
-}
-
-#[tokio::test]
 async fn condition_threshold_gte_fails() {
     let mock = Arc::new(MockAccessControl::new());
     let engine = test_engine(mock).await;
@@ -779,26 +752,20 @@ async fn concurrent_identical_alerts_within_cooldown_dispatch_once() {
 }
 
 #[tokio::test]
-async fn low_confidence_untriggered_event_is_not_blocked() {
+async fn event_without_a_matching_playbook_is_not_blocked() {
     let mock = Arc::new(MockAccessControl::new());
     let engine = test_engine(mock.clone()).await;
     engine.matcher.playbooks.store(Arc::new(Vec::new()));
-    let min = engine.matcher.config.load().soar.fallback_min_confidence;
-    let event = test_event(min - 0.1, None, "1.2.3.4", false);
+    let event = test_event(0.99, None, "1.2.3.4", false);
 
     let outcome = engine.handle_threat_event(&event).await.expect("handle event");
 
-    assert_eq!(
-        outcome,
-        ThreatHandleOutcome::Fallback {
-            outcome: FallbackOutcome::BelowConfidence
-        }
-    );
+    assert_eq!(outcome, ThreatHandleOutcome::NoPlaybook);
     assert!(mock.blocked_ips.lock().is_empty());
 }
 
 #[tokio::test]
-async fn triggered_playbook_with_unmet_conditions_skips_fallback() {
+async fn triggered_playbook_with_unmet_conditions_is_not_blocked() {
     let mock = Arc::new(MockAccessControl::new());
     let engine = test_engine(mock.clone()).await;
     let pb = Playbook {
