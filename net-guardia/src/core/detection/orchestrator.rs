@@ -19,7 +19,7 @@ use crate::domain::common::event::{
 };
 use crate::domain::detection::attack_type::{CanonicalAttackType, translate};
 use crate::domain::detection::flow_observation::FlowObservation;
-use crate::domain::detection::fusion_math::{FusionWindowLengths, fused_confidence};
+use crate::domain::detection::fusion_math::{FusionWindowLengths, fused_confidence, independent_confidences};
 use crate::domain::detection::log::DetectionLog;
 use crate::domain::detection::ml_detection::AlertMessage;
 use crate::interface::detection::geo_lookup::GeoLookup;
@@ -192,7 +192,7 @@ impl DetectionOrchestrator {
             Some(entry) => entry.sources.clone(),
             None => return,
         };
-        let confs: Vec<f32> = per_source_samples.iter().map(|s| s.confidence).collect();
+        let confs = independent_confidences(per_source_samples.iter().map(|s| (s.source, s.confidence)));
         let sources_vec: Vec<DetectionSource> = per_source_samples.iter().map(|s| s.source).collect();
         let fused = fused_confidence(&confs);
 
@@ -202,7 +202,7 @@ impl DetectionOrchestrator {
             .iter()
             .flat_map(|sample| sample.diagnostics.clone())
             .collect();
-        threat_event.active_source_count = threat_event.sources.len();
+        threat_event.active_source_count = confs.len();
         threat_event.fused_confidence = fused;
         threat_event.confidence = fused;
 
@@ -405,6 +405,7 @@ pub async fn bridge_ml_to_flow_observation(
                     protocol: alert.protocol,
                     packet_count: alert.packet_count,
                     flow_duration_us: alert.flow_duration_us,
+                    confidence: alert.confidence,
                 };
                 let _ = tx.send(observation);
             }

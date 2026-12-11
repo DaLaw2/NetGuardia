@@ -12,6 +12,7 @@ use crate::core::response::playbook_service::PlaybookService;
 use crate::domain::common::config::AppConfig;
 use crate::domain::common::event::{DetectionSource, ThreatDetectedEvent};
 use crate::domain::data_plane::error::EbpfError;
+use crate::domain::detection::fusion_math::independent_confidences;
 use crate::domain::response::condition::CreateConditionInput;
 use crate::domain::response::playbook_validator;
 use crate::interface::error::Error;
@@ -276,7 +277,8 @@ async fn dry_run(_auth: AuthClaims, engine: web::Data<SoarEngine>, body: web::Js
 
 fn build_event(req: DryRunRequest) -> Result<ThreatDetectedEvent, String> {
     let sources = parse_dry_run_sources(req.sources)?;
-    let active_source_count = resolve_dry_run_active_source_count(req.active_source_count, sources.len())?;
+    let independent = independent_confidences(sources.iter().map(|source| (*source, 0.0))).len();
+    let active_source_count = resolve_dry_run_active_source_count(req.active_source_count, independent)?;
     let fused_confidence = req.fused_confidence.unwrap_or(req.confidence);
 
     Ok(ThreatDetectedEvent {
@@ -314,12 +316,12 @@ fn parse_dry_run_sources(names: Option<Vec<String>>) -> Result<Vec<DetectionSour
 
 fn resolve_dry_run_active_source_count(
     active_source_count: Option<usize>,
-    sources_len: usize,
+    independent_sources: usize,
 ) -> Result<usize, String> {
-    let active_source_count = active_source_count.unwrap_or(sources_len);
-    if active_source_count != sources_len {
+    let active_source_count = active_source_count.unwrap_or(independent_sources);
+    if active_source_count != independent_sources {
         return Err(format!(
-            "active_source_count must match sources.len() for dry-run events (got {active_source_count}, expected {sources_len})"
+            "active_source_count must match the number of independent sources for dry-run events (got {active_source_count}, expected {independent_sources})"
         ));
     }
 
@@ -526,7 +528,7 @@ mod tests {
     fn build_event_rejects_active_source_count_mismatch() {
         let req = dry_run_request(Some(vec!["ML".to_string(), "Suricata".to_string()]), Some(1));
         let err = build_event(req).unwrap_err();
-        assert!(err.contains("active_source_count must match sources.len()"));
+        assert!(err.contains("active_source_count must match the number of independent sources"));
     }
 
     #[test]

@@ -6,4 +6,5 @@ pub struct FlowObservation {
     pub protocol: u8,
     pub packet_count: u64,
     pub flow_duration_us: u64,
+    pub confidence: f32,
 }

@@ -85,7 +85,7 @@ impl LateralMovementDetector {
             let event = DetectionEvent {
                 source: DetectionSource::Correlation,
                 attack_type: CanonicalAttackType::LateralMovement.as_str().to_string(),
-                confidence: 0.75,
+                confidence: alert.confidence,
                 source_ip: key.clone(),
                 dest_ip: alert.dst_ip.clone(),
                 protocol: alert.protocol,
@@ -158,6 +158,7 @@ mod tests {
             protocol: 6,
             packet_count: 50,
             flow_duration_us: 500_000,
+            confidence: 0.6,
         }
     }
 
