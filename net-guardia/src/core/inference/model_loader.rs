@@ -224,7 +224,6 @@ mod tests {
                     playbook: None,
                 },
             )]),
-            alert_rules: vec![],
         };
 
         let adapter = build_adapter(

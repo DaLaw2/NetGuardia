@@ -238,9 +238,9 @@ mod tests {
 
     use super::*;
     use crate::domain::detection::manifest::{
-        AlertRuleSpec, ArtifactKind, ArtifactSpec, AttackMappingSpec, DetectionRuleSpec, LabelSpec, OutputHeadSpec,
-        OutputRole, OutputSemantic, PipelineOutputSpec, PreprocessingStep, RuntimeSpec, StageInputSource,
-        StageInputSpec, StageKind, StageSpec,
+        ArtifactKind, ArtifactSpec, AttackMappingSpec, DetectionRuleSpec, LabelSpec, OutputHeadSpec, OutputRole,
+        OutputSemantic, PipelineOutputSpec, PreprocessingStep, RuntimeSpec, StageInputSource, StageInputSpec,
+        StageKind, StageSpec,
     };
     use crate::domain::detection::ml_detection::ClipParams;
 
@@ -406,10 +406,6 @@ mod tests {
                     },
                 ),
             ]),
-            alert_rules: vec![AlertRuleSpec {
-                condition: "anomaly > threshold".into(),
-                source_label: "anomaly".into(),
-            }],
         }
     }
 

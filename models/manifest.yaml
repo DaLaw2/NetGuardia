@@ -180,9 +180,3 @@ labels:
   "7": { name: Normal }
   "8": { name: Reconnaissance }
   "9": { name: Web Attack }
-
-alert_rules:
-  - condition: "anomaly > threshold"
-    source_label: anomaly
-  - condition: "class_probs.argmax != Normal AND class_probs.max > min_confidence"
-    source_label: class_probs
