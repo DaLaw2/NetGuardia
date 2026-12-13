@@ -45,5 +45,11 @@ RUN ln -s /usr/bin/node-24 /usr/local/bin/node && \
     ln -s /usr/bin/npm-24 /usr/local/bin/npm && \
     ln -s /usr/bin/npx-24 /usr/local/bin/npx
 
+RUN dnf install -y suricata && dnf clean all \
+    && ln -s /usr/sbin/suricata /usr/bin/suricata \
+    && mkdir -p /etc/netguardia/rules /var/log/netguardia
+COPY suricata/suricata.yaml /etc/netguardia/suricata.yaml
+COPY suricata/netguardia.rules /etc/netguardia/rules/netguardia.rules
+
 WORKDIR /root/NetGuardia
 CMD ["sleep", "infinity"]

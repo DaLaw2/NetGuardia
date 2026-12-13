@@ -11,6 +11,15 @@ pub enum DetectionSource {
     Suricata,
 }
 
+impl DetectionSource {
+    pub const fn evidence_family(self) -> Self {
+        match self {
+            Self::Correlation => Self::ML,
+            other => other,
+        }
+    }
+}
+
 impl fmt::Display for DetectionSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

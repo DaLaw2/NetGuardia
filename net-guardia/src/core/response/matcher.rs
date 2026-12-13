@@ -139,14 +139,6 @@ impl PlaybookMatcher {
         Some(now)
     }
 
-    pub fn release_cooldown(&self, playbook_id: i64, source_ip: &str, claimed_at: Instant) {
-        let key = CooldownKey {
-            playbook_id,
-            source_ip: source_ip.to_string(),
-        };
-        self.cooldowns.remove_if(&key, |_, last_exec| *last_exec == claimed_at);
-    }
-
     pub fn cleanup_expired_cooldowns(&self) {
         let cfg = self.config.load();
         let default_cooldown_expiry = cfg.soar.default_cooldown_expiry_secs;
@@ -155,7 +147,6 @@ impl PlaybookMatcher {
             .load()
             .iter()
             .map(|p| p.cooldown_secs)
-            .chain([cfg.soar.fallback_cooldown_secs])
             .map(|secs| u64::try_from(secs).unwrap_or(0))
             .max()
             .unwrap_or(default_cooldown_expiry);
@@ -442,32 +433,5 @@ mod dry_run_tests {
         let result = simulate_playbook(&pb, &ev, 0.95);
         assert!(result.has_frequency_condition);
         assert!(!result.would_fire);
-    }
-}
-
-#[cfg(test)]
-mod cooldown_tests {
-    use super::*;
-
-    #[test]
-    fn cooldown_purge_keeps_fallback_claims_within_fallback_cooldown() {
-        let mut cfg = AppConfig::defaults();
-        cfg.soar.default_cooldown_expiry_secs = 60;
-        cfg.soar.fallback_cooldown_secs = 600;
-        let matcher = PlaybookMatcher::new(Arc::new(ArcSwap::from_pointee(cfg)), 10, 10, 60);
-        let claimed_at = Instant::now()
-            .checked_sub(Duration::from_secs(300))
-            .expect("monotonic clock past 300s");
-        matcher.cooldowns.insert(
-            CooldownKey {
-                playbook_id: -1,
-                source_ip: "198.51.100.1".to_string(),
-            },
-            claimed_at,
-        );
-
-        matcher.cleanup_expired_cooldowns();
-
-        assert!(matcher.try_claim_cooldown(-1, "198.51.100.1", 600).is_none());
     }
 }

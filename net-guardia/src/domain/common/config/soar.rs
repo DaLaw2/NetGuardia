@@ -36,10 +36,8 @@ pub struct SoarConfig {
     pub frequency_max_events_per_key: usize,
     #[setting(key = "soar_frequency_retention_secs", default = "7200")]
     pub frequency_retention_secs: u64,
-    #[setting(key = "soar_fallback_cooldown_secs", default = "300")]
-    pub fallback_cooldown_secs: i64,
-    #[setting(key = "soar_fallback_min_confidence", default = "0.80")]
-    pub fallback_min_confidence: f32,
+    #[setting(key = "soar_default_playbook_cooldown_secs", default = "300")]
+    pub default_playbook_cooldown_secs: i64,
     #[setting(key = "soar_execution_list_limit", default = "100")]
     pub execution_list_limit: i64,
 }
@@ -90,10 +88,9 @@ impl SoarConfig {
             "soar.frequency_max_events_per_key",
         )?;
         require_config_field(self.frequency_retention_secs > 0, "soar.frequency_retention_secs")?;
-        require_config_field(self.fallback_cooldown_secs >= 0, "soar.fallback_cooldown_secs")?;
         require_config_field(
-            (0.0..=1.0).contains(&self.fallback_min_confidence),
-            "soar.fallback_min_confidence",
+            self.default_playbook_cooldown_secs >= 0,
+            "soar.default_playbook_cooldown_secs",
         )?;
         require_config_field(
             (0.0..=1.0).contains(&self.default_single_source_high_min_confidence),
@@ -107,9 +104,9 @@ mod tests {
     use super::SoarConfig;
 
     #[test]
-    fn negative_fallback_cooldown_is_invalid() {
+    fn negative_default_playbook_cooldown_is_invalid() {
         let mut cfg = SoarConfig::defaults();
-        cfg.fallback_cooldown_secs = -1;
+        cfg.default_playbook_cooldown_secs = -1;
 
         assert!(cfg.validate().is_err());
     }

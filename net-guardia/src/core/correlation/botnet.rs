@@ -90,7 +90,7 @@ impl BotnetDetector {
             let event = DetectionEvent {
                 source: DetectionSource::Correlation,
                 attack_type: CanonicalAttackType::BotActivity.as_str().to_string(),
-                confidence: 0.85,
+                confidence: alert.confidence,
                 source_ip: attacker_ip,
                 dest_ip: victim_ip,
                 protocol: alert.protocol,
@@ -144,6 +144,7 @@ mod tests {
             protocol: 6,
             packet_count: 100,
             flow_duration_us: 1_000_000,
+            confidence: 0.6,
         }
     }
 

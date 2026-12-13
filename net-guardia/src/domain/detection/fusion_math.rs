@@ -12,43 +12,21 @@ pub fn fused_confidence(per_source: &[f32]) -> f32 {
     (1.0 - inverse).clamp(0.0, 1.0) as f32
 }
 
+pub fn independent_confidences(samples: impl IntoIterator<Item = (DetectionSource, f32)>) -> Vec<f32> {
+    let mut by_family: Vec<(DetectionSource, f32)> = Vec::new();
+    for (source, confidence) in samples {
+        let family = source.evidence_family();
+        match by_family.iter_mut().find(|(known, _)| *known == family) {
+            Some((_, best)) => *best = best.max(confidence),
+            None => by_family.push((family, confidence)),
+        }
+    }
+    by_family.into_iter().map(|(_, confidence)| confidence).collect()
+}
+
 fn sanitize_confidence(confidence: f32) -> f64 {
     let value = confidence as f64;
     if value.is_nan() { 0.0 } else { value.clamp(0.0, 1.0) }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct FusionWindowLengths {
-    pub suricata_secs: u64,
-    pub cv_secs: u64,
-    pub ml_secs: u64,
-    pub graph_secs: u64,
-}
-
-pub const FUSION_WINDOW_MIN_SECS: u64 = 1;
-pub const FUSION_WINDOW_MAX_SECS: u64 = 30;
-
-impl Default for FusionWindowLengths {
-    fn default() -> Self {
-        Self {
-            suricata_secs: 10,
-            cv_secs: 8,
-            ml_secs: 2,
-            graph_secs: 5,
-        }
-    }
-}
-
-impl FusionWindowLengths {
-    pub fn for_source(&self, source: DetectionSource) -> u64 {
-        let raw = match source {
-            DetectionSource::Suricata => self.suricata_secs,
-            DetectionSource::Beaconing => self.cv_secs,
-            DetectionSource::ML => self.ml_secs,
-            DetectionSource::Correlation => self.graph_secs,
-        };
-        raw.clamp(FUSION_WINDOW_MIN_SECS, FUSION_WINDOW_MAX_SECS)
-    }
 }
 
 #[cfg(test)]
@@ -101,23 +79,12 @@ mod tests {
     }
 
     #[test]
-    fn window_lengths_defaults() {
-        let w = FusionWindowLengths::default();
-        assert_eq!(w.for_source(DetectionSource::Suricata), 10);
-        assert_eq!(w.for_source(DetectionSource::Beaconing), 8);
-        assert_eq!(w.for_source(DetectionSource::ML), 2);
-        assert_eq!(w.for_source(DetectionSource::Correlation), 5);
-    }
-
-    #[test]
-    fn window_lengths_clamped_to_range() {
-        let w = FusionWindowLengths {
-            suricata_secs: 999,
-            cv_secs: 0,
-            ml_secs: 2,
-            graph_secs: 5,
-        };
-        assert_eq!(w.for_source(DetectionSource::Suricata), 30);
-        assert_eq!(w.for_source(DetectionSource::Beaconing), 1);
+    fn correlation_derived_from_ml_is_not_independent_evidence() {
+        let confs = independent_confidences([
+            (DetectionSource::ML, 0.41),
+            (DetectionSource::Correlation, 0.6),
+            (DetectionSource::Beaconing, 0.7),
+        ]);
+        assert_eq!(confs, vec![0.6, 0.7]);
     }
 }

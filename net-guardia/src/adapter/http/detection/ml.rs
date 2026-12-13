@@ -252,9 +252,9 @@ mod tests {
     use crate::domain::detection::{
         error::MLError,
         manifest::{
-            AlertRuleSpec, ArtifactKind, ArtifactSpec, AttackMappingSpec, DetectionRuleSpec, LabelSpec, ModelManifest,
-            OutputHeadSpec, OutputRole, OutputSemantic, PipelineOutputSpec, PreprocessingStep, RuntimeSpec,
-            StageInputSource, StageInputSpec, StageKind, StageSpec,
+            ArtifactKind, ArtifactSpec, AttackMappingSpec, DetectionRuleSpec, LabelSpec, ModelManifest, OutputHeadSpec,
+            OutputRole, OutputSemantic, PipelineOutputSpec, PreprocessingStep, RuntimeSpec, StageInputSource,
+            StageInputSpec, StageKind, StageSpec,
         },
     };
     use crate::domain::identity::auth::Claims;
@@ -415,10 +415,6 @@ mod tests {
                     playbook: None,
                 },
             )]),
-            alert_rules: vec![AlertRuleSpec {
-                condition: "class_probs.max > min_confidence".to_string(),
-                source_label: "class_probs".to_string(),
-            }],
         }
     }
 

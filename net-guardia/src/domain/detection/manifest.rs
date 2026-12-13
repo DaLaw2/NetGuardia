@@ -9,15 +9,8 @@ use crate::domain::detection::feature_extractor::feature_registry_names;
 pub const RUNTIME_ADAPTER_PIPELINE: &str = "pipeline";
 pub const MANIFEST_VERSION: u32 = 1;
 pub const RUNTIME_ADAPTERS: &[&str] = &[RUNTIME_ADAPTER_PIPELINE];
-pub const REQUIRED_MANIFEST_SECTIONS: &[&str] = &[
-    "runtime",
-    "artifacts",
-    "stages",
-    "outputs",
-    "detection_rules",
-    "labels",
-    "alert_rules",
-];
+pub const REQUIRED_MANIFEST_SECTIONS: &[&str] =
+    &["runtime", "artifacts", "stages", "outputs", "detection_rules", "labels"];
 pub const PREPROCESSING_TYPES: &[&str] = &[
     "standard_scaler",
     "minmax_scaler",
@@ -59,7 +52,6 @@ pub struct ModelManifest {
     pub outputs: Vec<PipelineOutputSpec>,
     pub detection_rules: Vec<DetectionRuleSpec>,
     pub labels: BTreeMap<String, LabelSpec>,
-    pub alert_rules: Vec<AlertRuleSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -228,13 +220,6 @@ pub struct LabelSpec {
     pub playbook: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AlertRuleSpec {
-    pub condition: String,
-    pub source_label: String,
-}
-
 impl ModelManifest {
     pub fn validate(&self, path: &Path) -> Result<(), MLError> {
         if self.version != MANIFEST_VERSION {
@@ -270,7 +255,6 @@ impl ModelManifest {
         self.validate_pipeline_outputs(path)?;
         self.validate_labels(path)?;
         self.validate_detection_rules(path)?;
-        self.validate_alert_rules(path)?;
         Ok(())
     }
 
@@ -914,30 +898,6 @@ impl ModelManifest {
         Ok(())
     }
 
-    fn validate_alert_rules(&self, path: &Path) -> Result<(), MLError> {
-        if self.alert_rules.is_empty() {
-            return Err(MLError::ManifestInvalid(
-                path.to_path_buf(),
-                "alert_rules is empty".to_string(),
-            ));
-        }
-        for (idx, rule) in self.alert_rules.iter().enumerate() {
-            if rule.condition.trim().is_empty() {
-                return Err(MLError::ManifestInvalid(
-                    path.to_path_buf(),
-                    format!("alert_rules[{idx}].condition is empty"),
-                ));
-            }
-            if rule.source_label.trim().is_empty() {
-                return Err(MLError::ManifestInvalid(
-                    path.to_path_buf(),
-                    format!("alert_rules[{idx}].source_label is empty"),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     pub fn resolve_relative(manifest_path: &Path, relative: &str) -> PathBuf {
         manifest_path.parent().unwrap_or_else(|| Path::new(".")).join(relative)
     }
@@ -1154,9 +1114,6 @@ detection_rules:
 labels:
   "0": { name: Bot, confirmations: 1 }
   "7": { name: Normal }
-alert_rules:
-  - condition: "anomaly > threshold"
-    source_label: anomaly
 "#;
 
     #[test]

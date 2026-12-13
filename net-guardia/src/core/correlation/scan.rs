@@ -79,7 +79,7 @@ impl ScanDetector {
             let event = DetectionEvent {
                 source: DetectionSource::Correlation,
                 attack_type: CanonicalAttackType::PortScan.as_str().to_string(),
-                confidence: 0.80,
+                confidence: alert.confidence,
                 source_ip: key.clone(),
                 dest_ip: last_dst_ip,
                 protocol: alert.protocol,
@@ -126,6 +126,7 @@ mod tests {
             protocol: 6,
             packet_count: 5,
             flow_duration_us: 100_000,
+            confidence: 0.6,
         }
     }
 
@@ -141,6 +142,7 @@ mod tests {
         let alert = make_alert("10.0.0.1", 19);
         let event = detector.process(&alert).expect("Should alert at threshold");
         assert_eq!(event.attack_type, "port_scan");
+        assert_eq!(event.confidence, alert.confidence);
     }
 
     #[test]

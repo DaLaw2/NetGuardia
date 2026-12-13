@@ -16,12 +16,8 @@ impl SoarEngine {
         let triggered = self.matcher.triggered_playbooks(event);
 
         if triggered.is_empty() {
-            if !event.source_ip.is_empty() {
-                log!(SoarLog::FallbackTriggered(event.attack_type.clone()));
-                let outcome = self.execute_fallback(event).await?;
-                return Ok(ThreatHandleOutcome::Fallback { outcome });
-            }
-            return Ok(ThreatHandleOutcome::NoSourceIp);
+            log!(SoarLog::NoMatchingPlaybook(event.attack_type.clone()));
+            return Ok(ThreatHandleOutcome::NoPlaybook);
         }
 
         let matching: Vec<_> = triggered

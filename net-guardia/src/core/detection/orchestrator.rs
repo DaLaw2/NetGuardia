@@ -19,7 +19,7 @@ use crate::domain::common::event::{
 };
 use crate::domain::detection::attack_type::{CanonicalAttackType, translate};
 use crate::domain::detection::flow_observation::FlowObservation;
-use crate::domain::detection::fusion_math::{FusionWindowLengths, fused_confidence};
+use crate::domain::detection::fusion_math::{fused_confidence, independent_confidences};
 use crate::domain::detection::log::DetectionLog;
 use crate::domain::detection::ml_detection::AlertMessage;
 use crate::interface::detection::geo_lookup::GeoLookup;
@@ -32,11 +32,26 @@ struct SourceSample {
     diagnostics: Vec<DetectionDiagnostic>,
 }
 
-struct DedupEntry {
+struct EvidenceWindow {
     sources: Vec<SourceSample>,
-    first_emitted_at: Instant,
-    emitted_at: Instant,
-    fusion_window: Duration,
+    opened_at: Instant,
+}
+
+impl EvidenceWindow {
+    fn record(&mut self, sample: SourceSample) -> bool {
+        match self.sources.iter_mut().find(|known| known.source == sample.source) {
+            Some(known) => {
+                if known.confidence < sample.confidence {
+                    *known = sample;
+                }
+                false
+            }
+            None => {
+                self.sources.push(sample);
+                true
+            }
+        }
+    }
 }
 
 pub struct DetectionOrchestrator {
@@ -47,11 +62,10 @@ pub struct DetectionOrchestrator {
     metrics: Arc<FusionMetrics>,
     src_ip_counts: LruCache<String, u32>,
     repeat_tracker: LruCache<String, Instant>,
-    dedup: LruCache<(String, CanonicalAttackType), DedupEntry>,
+    windows: LruCache<(String, CanonicalAttackType), EvidenceWindow>,
     dedup_window: Duration,
     repeat_offender_window: Duration,
     cleanup_interval_secs: u64,
-    fusion_windows: FusionWindowLengths,
 }
 
 impl DetectionOrchestrator {
@@ -76,11 +90,10 @@ impl DetectionOrchestrator {
             metrics,
             src_ip_counts: LruCache::new(source_count_max_entries),
             repeat_tracker: LruCache::new(repeat_tracker_max_entries),
-            dedup: LruCache::new(max_dedup),
+            windows: LruCache::new(max_dedup),
             dedup_window: Duration::from_secs(fusion.dedup_window_secs),
             repeat_offender_window: Duration::from_secs(fusion.repeat_offender_window_secs),
             cleanup_interval_secs: cfg.detection.cleanup_interval_secs,
-            fusion_windows: FusionWindowLengths::default(),
         }
     }
 
@@ -113,86 +126,53 @@ impl DetectionOrchestrator {
 
         let key = (event.source_ip.clone(), canonical);
         let now = Instant::now();
+        let sample = SourceSample {
+            source: event.source,
+            confidence: event.confidence,
+            local_attack_type: raw_label,
+            diagnostics: diagnostics_for_event(&event),
+        };
 
-        if let Some(entry) = self.dedup.get_mut(&key) {
-            let since_first = now.saturating_duration_since(entry.first_emitted_at);
-
-            if since_first >= self.dedup_window {
-                self.dedup.pop(&key);
-            } else if since_first < entry.fusion_window {
-                let is_new_source = !entry.sources.iter().any(|s| s.source == event.source);
-                if is_new_source {
-                    entry.sources.push(SourceSample {
-                        source: event.source,
-                        confidence: event.confidence,
-                        local_attack_type: raw_label.clone(),
-                        diagnostics: diagnostics_for_event(&event),
-                    });
-                    entry.emitted_at = now;
-                } else {
-                    if let Some(existing) = entry.sources.iter_mut().find(|s| s.source == event.source)
-                        && existing.confidence < event.confidence
-                    {
-                        existing.confidence = event.confidence;
-                        existing.local_attack_type = raw_label.clone();
-                        existing.diagnostics = diagnostics_for_event(&event);
-                    }
-                }
-
-                if is_new_source {
-                    self.emit_fused(&event, &key).await;
-                } else {
-                    log!(DetectionLog::DetectionDeduplicated(
-                        event.source_ip.clone(),
-                        event.attack_type.clone(),
-                    ));
-                }
-                return;
-            } else {
+        if let Some(window) = self.windows.get_mut(&key)
+            && now.saturating_duration_since(window.opened_at) < self.dedup_window
+        {
+            if !window.record(sample) {
                 log!(DetectionLog::DetectionDeduplicated(
                     event.source_ip.clone(),
                     event.attack_type.clone(),
                 ));
                 return;
             }
+        } else {
+            self.open_window(key.clone(), sample, now);
         }
+        self.emit_fused(&event, &key).await;
+    }
 
-        let fusion_window = Duration::from_secs(self.fusion_windows.for_source(event.source));
-
-        let cap = self.dedup.cap().get();
-        let was_full = self.dedup.len() >= cap;
-        let key_was_absent = self.dedup.peek(&key).is_none();
-        if was_full && key_was_absent {
+    fn open_window(&mut self, key: (String, CanonicalAttackType), sample: SourceSample, now: Instant) {
+        let was_full = self.windows.len() >= self.windows.cap().get();
+        if was_full && self.windows.peek(&key).is_none() {
             self.metrics.record_eviction();
             log!(DetectionLog::FusionWindowEvicted(
                 key.0.clone(),
                 key.1.as_str().to_string()
             ));
         }
-
-        self.dedup.put(
-            key.clone(),
-            DedupEntry {
-                sources: vec![SourceSample {
-                    source: event.source,
-                    confidence: event.confidence,
-                    local_attack_type: raw_label,
-                    diagnostics: diagnostics_for_event(&event),
-                }],
-                first_emitted_at: now,
-                emitted_at: now,
-                fusion_window,
+        self.windows.put(
+            key,
+            EvidenceWindow {
+                sources: vec![sample],
+                opened_at: now,
             },
         );
-        self.emit_fused(&event, &key).await;
     }
 
     async fn emit_fused(&mut self, trigger_event: &DetectionEvent, key: &(String, CanonicalAttackType)) {
-        let per_source_samples: Vec<SourceSample> = match self.dedup.get(key) {
+        let per_source_samples: Vec<SourceSample> = match self.windows.get(key) {
             Some(entry) => entry.sources.clone(),
             None => return,
         };
-        let confs: Vec<f32> = per_source_samples.iter().map(|s| s.confidence).collect();
+        let confs = independent_confidences(per_source_samples.iter().map(|s| (s.source, s.confidence)));
         let sources_vec: Vec<DetectionSource> = per_source_samples.iter().map(|s| s.source).collect();
         let fused = fused_confidence(&confs);
 
@@ -202,7 +182,7 @@ impl DetectionOrchestrator {
             .iter()
             .flat_map(|sample| sample.diagnostics.clone())
             .collect();
-        threat_event.active_source_count = threat_event.sources.len();
+        threat_event.active_source_count = confs.len();
         threat_event.fused_confidence = fused;
         threat_event.confidence = fused;
 
@@ -305,17 +285,13 @@ impl DetectionOrchestrator {
         let now = Instant::now();
         let window = self.dedup_window;
         let mut expired: Vec<(String, CanonicalAttackType)> = Vec::new();
-        for (key, entry) in self.dedup.iter() {
-            if now
-                .checked_duration_since(entry.first_emitted_at)
-                .unwrap_or(Duration::ZERO)
-                >= window
-            {
+        for (key, entry) in self.windows.iter() {
+            if now.checked_duration_since(entry.opened_at).unwrap_or(Duration::ZERO) >= window {
                 expired.push(key.clone());
             }
         }
         for key in expired {
-            self.dedup.pop(&key);
+            self.windows.pop(&key);
         }
     }
 }
@@ -405,6 +381,7 @@ pub async fn bridge_ml_to_flow_observation(
                     protocol: alert.protocol,
                     packet_count: alert.packet_count,
                     flow_duration_us: alert.flow_duration_us,
+                    confidence: alert.confidence,
                 };
                 let _ = tx.send(observation);
             }
@@ -467,6 +444,34 @@ mod tests {
             anomaly_score: 0.2,
             c2_score: 0.9,
         }
+    }
+
+    #[tokio::test]
+    async fn source_arriving_late_in_the_window_is_fused() {
+        let config = Arc::new(ArcSwap::from_pointee(AppConfig::defaults()));
+        let (_tx, rx) = mpsc::channel(1);
+        let (threat_tx, mut threat_rx) = broadcast::channel(4);
+        let (audit_tx, _) = broadcast::channel(4);
+        let mut orchestrator =
+            DetectionOrchestrator::new(&config, rx, threat_tx, audit_tx, None, Arc::new(FusionMetrics::new()));
+
+        orchestrator.handle_detection(detection_event()).await;
+        let key = ("192.0.2.10".to_string(), CanonicalAttackType::C2Beacon);
+        if let Some(window) = orchestrator.windows.get_mut(&key) {
+            window.opened_at = Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .expect("monotonic clock past 10s");
+        }
+        orchestrator
+            .handle_detection(DetectionEvent {
+                source: DetectionSource::Beaconing,
+                confidence: 0.7,
+                ..detection_event()
+            })
+            .await;
+
+        assert_eq!(threat_rx.try_recv().map(|t| t.active_source_count).ok(), Some(1));
+        assert_eq!(threat_rx.try_recv().map(|t| t.active_source_count).ok(), Some(2));
     }
 
     #[test]
